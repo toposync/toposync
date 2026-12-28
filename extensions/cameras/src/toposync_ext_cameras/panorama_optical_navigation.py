@@ -32,6 +32,10 @@ from .processing.panorama_mapping import _rotation_basis, ray_to_image_pixel
 IDLE_POLL_SECONDS = .25
 
 
+class PresetDispatchBlocked(PanoramaCaptureError):
+    """The synchronous transport guard vetoed the preset before any send."""
+
+
 def stopped_epoch(snapshot, lease):
     """Accept a motion epoch only for the same fenced, stationary controller."""
     active = snapshot.get("active_lease") or {}
@@ -638,11 +642,19 @@ class OpticalNavigation:
             guard()
             return self._reserve("outbound")
 
+        def check_dispatch():
+            # Only this callback proves non-dispatch. The same error code can
+            # occur during observation after a successful transport.
+            try:
+                guard()
+            except PanoramaCaptureError as error:
+                raise PresetDispatchBlocked(error.code) from error
+
         await self._confirm_departure()
         previous = self.camera.dispatch_guard
         navigator.route_origin_frame = self.last_frame
         navigator.command_reservation = reserve
-        self.camera.dispatch_guard = guard
+        self.camera.dispatch_guard = check_dispatch
         try:
             # The native operation never refines implicitly. A correction needs
             # its own reservation, a measured displacement and a new baseline.

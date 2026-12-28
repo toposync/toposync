@@ -2449,7 +2449,7 @@ class PtzAttentionController:
     @staticmethod
     def _verified_receipt(runtime: _DeviceRuntime, result: object) -> bool:
         if runtime.optical_visit:
-            return runtime.optical_visit.verified_receipt(result, runtime.command_id)
+            return runtime.optical_visit.verified_receipt(result, runtime.command_id, runtime.session_id)
         return routes.verified_receipt(result, runtime.command_id)
 
     async def _observe_route(self, profile: AttentionProfile, runtime: _DeviceRuntime, now: float) -> None:
@@ -2506,11 +2506,9 @@ class PtzAttentionController:
         if event:
             # A stale frame can veto a departure without ending the live occurrence.
             # Reuse observation recovery: only a new, qualified frame can open a new plan.
-            if (profile.event_focus and event.open and visit and not visit.reservations
-                    and visit.resolved.optical_point.decision == "move"
-                    and reason == "optical_observation_unavailable"
-                    and visit.departure_blocker in {"capture_expired", "observation_expired"}
-                    and event.intent.target.optical_observation.area_id in profile.event_focus.direct_area_ids):
+            if (profile.event_focus and event.open and visit and visit.resolved.optical_point.decision == "move"
+                    and event.intent.target.optical_observation.area_id in profile.event_focus.direct_area_ids
+                    and visit.observation_expired_before_dispatch(result)):
                 event.observation_expired = True
             event.closed_monotonic = now
         self._clear_command(runtime)

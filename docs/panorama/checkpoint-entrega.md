@@ -1,5 +1,19 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Interrupção de vídeo durante uma rota por preset — 27/12/2026
+
+Se a observação detectar deslocamento e o quadro seguinte chegar após
+uma lacuna, o navegador pode comparar a vista atual com a imagem anterior
+ao comando. A rota exige um recibo de preset válido, a mesma origem de
+vídeo, a mesma geração do decodificador e correspondências distribuídas.
+A comparação ocorre uma vez, dentro do prazo original, sem repetir o comando.
+
+Quando a comparação confirma deslocamento, a medição de estabilidade
+recomeça com quadros distintos. A parada, a localização na panorâmica,
+o enquadramento no zoom e a volta à Guarda mantêm suas verificações.
+O ensaio combinou imagens reais de partida e destino com uma sequência
+simulada. A validação física dessa recuperação continua pendente.
+
 ## Continuidade após falha de leitura do PTZ — 27/12/2026
 
 Durante uma interrupção curta, o operador pode preservar a evidência de
@@ -42,6 +56,14 @@ Se a observação vencer antes da reserva do primeiro comando de uma ida
 direta, uma nova imagem válida pode reativar o plano da ocorrência ainda
 aberta. O controlador resolve o destino novamente. A recuperação foi
 verificada em testes automatizados e aguarda confirmação em campo.
+
+Se o transporte vetar o primeiro preset antes do envio, a reserva continua
+contabilizada. Com a parada confirmada e o recibo da mesma sessão, o
+operador registra o veto sem exigir uma volta à Guarda. Quando a evidência
+vence nessa etapa, uma nova observação pode solicitar outra saída após o
+intervalo configurado. O mesmo erro após envio ou sem confirmação de parada
+continua exigindo recuperação. A distinção foi verificada em testes
+automatizados e aguarda validação física.
 
 Um ponto fora das áreas autorizadas não ganha permissão pela proximidade
 com um veículo. A qualificação por amostras continua separada.

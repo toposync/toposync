@@ -2955,6 +2955,37 @@ class _Scan:
             "source_height": last.get("source_height", last["image"].shape[0]),
         }
 
+    @staticmethod
+    def _preset_gap_detector(
+        baseline: dict, previous: dict, frame: dict, diagnostic: _AttemptDiagnostic,
+        start: float, transition_estimator: Callable | None,
+    ) -> VisualStabilityDetector | None:
+        """Re-establish displacement from the command baseline, never stability across a gap."""
+        attempt = diagnostic.value
+        receipt = attempt.get("command_receipt") or {}
+        detector = VisualStabilityDetector(allow_observation_timing=True, transition_estimator=transition_estimator)
+        gap = frame["received_monotonic"] - previous["received_monotonic"]
+        if (attempt.get("command_outcome") != "accepted" or receipt.get("command_kind") != "goto_preset"
+                or receipt.get("accepted") is not True or receipt.get("stale_after_execution") is not False
+                or attempt["decoder_generation_changes"] or "preset_gap_reacquired" in attempt
+                or previous["received_monotonic"] <= start + attempt["command_accepted_seconds"]
+                or gap <= detector.settings.maximum_frame_interval_seconds
+                or not baseline.get("capture_instance")
+                or not all(baseline[key] == previous[key] == frame[key] for key in ("capture_instance", "generation"))
+                or not baseline["sequence"] < previous["sequence"] < frame["sequence"]
+                or not (baseline["image"].shape == previous["image"].shape == frame["image"].shape)):
+            return None
+        matching = _match(baseline["image"], frame["image"])
+        diagnostic.comparison(matching)
+        detector.reset(now=start)
+        attempt["preset_gap_seconds"] = gap
+        attempt["preset_gap_match"] = {key: matching.get(key) for key in ("inliers", "displacement", "overlap")}
+        attempt["preset_gap_reacquired"] = (
+            matching.get("support_scope") == "distributed_scene"
+            and detector.arm_verified_endpoint_transition(matching, allow_repeated_samples=False)["has_motion_transition"]
+        )
+        return detector if attempt["preset_gap_reacquired"] else None
+
     async def _route_stop_hint(
         self, terminal_frames: deque[dict], frame: dict, at_target: Callable[[dict], bool],
         *, departure: dict | None = None,
@@ -4084,12 +4115,23 @@ class _Scan:
                     # Start bounded localization before stability work ages the frame.
                     # This is a movement-window image, not arrival evidence.
                     offer_motion_frame(frame)
+                had_transition = last_result.get("has_motion_transition")
                 last_result = await await_motion_observation(asyncio.to_thread(
                     self._observation, detector, frame, self.last_pose if stopped and target is not None else None
                 ))
                 await await_motion_observation(asyncio.to_thread(
                     diagnostic.frame, frame, last_result, wait_seconds=now - wait_start, pose=self.last_pose
                 ), poll_completed=False)
+                if (route_stop_candidate is not None and stop_operation is None and operation.done()
+                        and had_transition and frames and last_result.get("code") == "observation_gap"):
+                    fresh = await await_motion_observation(asyncio.to_thread(
+                        self._preset_gap_detector, baseline, frames[-1], frame, diagnostic, start, transition_estimator
+                    ))
+                    if fresh is not None:
+                        detector = fresh
+                        last_result = await await_motion_observation(asyncio.to_thread(
+                            self._observation, detector, frame, None
+                        ))
                 if last_result.get("has_motion_transition"):
                     diagnostic.value.setdefault(
                         "first_motion_transition_seconds", time.monotonic() - start

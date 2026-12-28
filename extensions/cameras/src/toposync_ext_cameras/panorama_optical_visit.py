@@ -24,7 +24,7 @@ from .panorama_optical_focus import OpticalFocus
 from .panorama_optical_geometry import (
     MAXIMUM_PAIR_AGE_SECONDS, align_stopped_pair, optical_point, optical_view, require_optical_ray, return_magnification,
 )
-from .panorama_optical_navigation import borrowed_optical_navigation
+from .panorama_optical_navigation import PresetDispatchBlocked, borrowed_optical_navigation
 from .panorama_optical_photo import verify_optical_photo
 from .panorama_route_coverage import coverage_decision, pose_error_pixels, wide_pixels
 from .panorama_scan import ATTEMPT_SECONDS, ENDPOINT_COMMIT_MAX_SECONDS
@@ -660,6 +660,12 @@ class OpticalVisit:
                     await self._return()
                 else:
                     await self._outbound()
+            except PresetDispatchBlocked:
+                # Keep the reservation and marker until the scanner has drained
+                # its Stop. A veto on the first recall has no endpoint to undo.
+                if self.direct and self.event_focus_id and self.result["commands"] == 1 and not self.return_focus:
+                    self.pending = False
+                raise
             finally:
                 if self.pending and not self.return_focus and not self.handoff:
                     # The photo deadline must never cancel a verified, still-owned return.
@@ -703,8 +709,13 @@ class OpticalVisit:
             self.result["status"] = "completed"
         except Exception as error:
             self.result["reason"] = failure_reason(error)
+            if (isinstance(error, PresetDispatchBlocked) and not self.pending and self.nav
+                    and self.result["outbound_commands"] == 1 and not self.result["movement_observed"]
+                    and self.nav.scanner.physical_state == "stopped"):
+                self.result["departure_not_sent"] = True
         finally:
-            if self.pending and self.result["return_verified"] and self.nav.scanner.physical_state == "stopped":
+            if (self.result.get("departure_not_sent")
+                    or self.pending and self.result["return_verified"] and self.nav.scanner.physical_state == "stopped"):
                 marker = self.service._read(self.recovery) or {}
                 if (marker == self.return_focus.pending if self.return_focus else marker.get("operation") == self.operation):
                     self.recovery.unlink(missing_ok=True)

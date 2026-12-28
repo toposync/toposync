@@ -182,19 +182,23 @@ async def test_blocked_direct_departure_needs_a_fresh_observation(focus, blocker
     assert attempts == ([1, 4] if recover else [1])
 
 
-@pytest.mark.parametrize("cause, grace, delay, receipt_state, allowed", [
-    ("interior", 60., 3., "retained", True), ("unknown", 5., 2., "retained", True),
-    ("border", 60., 1., "retained", False), ("interior", 1., 3., "retained", False),
-    ("interior", 60., 10., "retained", False), ("interior", 60., 3., "revoked", False),
-    ("interior", 60., 3., "unchecked", False),
+@pytest.mark.parametrize("cause, grace, delay, receipt_state, allowed, reason", [
+    ("interior", 60., 3., "retained", True, "ptz_status_gap"), ("unknown", 5., 2., "retained", True, "ptz_status_gap"),
+    ("border", 60., 1., "retained", False, "ptz_status_gap"), ("interior", 1., 3., "retained", False, "ptz_status_gap"),
+    ("interior", 60., 10., "retained", False, "ptz_status_gap"), ("interior", 60., 3., "revoked", False, "ptz_status_gap"),
+    ("interior", 60., 3., "unchecked", False, "ptz_status_gap"),
+    ("unknown", 5., 1.4, "retained", False, "stop_ended"),
+    ("unknown", 5., 1.4, "retained", True, "unconfirmed"),
 ])
-async def test_observation_gap_can_finish_one_accepted_click_within_grace(focus, cause, grace, delay, receipt_state, allowed):
+async def test_observation_gap_can_finish_one_accepted_click_within_grace(
+        focus, cause, grace, delay, receipt_state, allowed, reason):
     clock, _, controller, store, state = focus
     store.replace_profile(point.configured(event_focus={"direct_area_ids": ["street"]},
                                           stale_timeout_seconds=12))
     state["response"]["expires_at"] = clock() + 10.
     checks = []
 
+    car = reason != "ptz_status_gap"
     closed = False
 
     async def receipt(*, reference, evidence, closed_member=False):
@@ -208,10 +212,10 @@ async def test_observation_gap_can_finish_one_accepted_click_within_grace(focus,
             assert await options["original_valid"]()
         first = options["target_provider"]()
         assert first
-        ending = sample(clock, lifecycle="close", sequence=2)
+        ending = sample(clock, car=car, lifecycle="close", sequence=2)
         packet = SimpleNamespace(metadata={}, payload={
             "event_end": {"cause": cause}, "media": {"ts": clock()},
-            "parking_activity": {"reason": "ptz_status_gap", "stopped_at": clock() - 3},
+            "parking_activity": {"reason": reason, "stopped_at": clock() - 3},
         })
         # Reconstruct the intent through the same evidence filter as the pipeline.
         await controller.submit_intent(AttentionIntent.model_validate(ending.model_dump() | {
@@ -225,7 +229,7 @@ async def test_observation_gap_can_finish_one_accepted_click_within_grace(focus,
         return {}
 
     controller.services.register(optical_point.RUN, prepare)
-    await send(focus)
+    await send(focus, car=car)
     assert checks == [(allowed, allowed, False)]
 
 
@@ -312,6 +316,37 @@ async def test_hold_discounts_loss_once(focus, cause, seconds):
     clock.advance(.11)
     await settle(controller)
     assert len(state["legs"]) == 2
+
+
+@pytest.mark.parametrize("change", [{}, {"departure_not_sent": False}, {"movement_observed": True},
+                                    {"event_focus_id": "other"}, {"status": "completed"},
+                                    {"acknowledged_commands": 1}, {"physical_state": "unknown"},
+                                    {"recovery_required": True}, {"return_pending": True}])
+async def test_first_preset_veto_is_not_an_unconfirmed_trip(focus, change):
+    _, _, controller, store, state = focus
+    store.replace_profile(point.configured(event_focus={"direct_area_ids": ["street"]},
+                                          stale_timeout_seconds=12))
+    state["move_receipt"] = dict(status="failed", reason="route_evidence_expired",
+                                 departure_not_sent=True, acknowledged_commands=0,
+                                 movement_observed=False, arrival_verified=False,
+                                 return_pending=False, photo_verified=False) | change
+    status = await send(focus)
+    assert status.state == ("FAULT" if change else "IDLE")
+    assert store.is_recovery_required("front") is bool(change)
+    assert len(state["legs"]) == 1
+    if not change:
+        blocked = next(d for d in store.list_decisions()[0] if d.action == "route_blocked")
+        assert blocked.details["departure_not_sent"] is True
+        state.pop("move_receipt")
+        state["decision"] = "move"
+        state["response"].update(reason="optical_point_ready", attention_qualified=True)
+        clock = focus[0]
+        clock.advance(.4)
+        await send(focus, sequence=2, lifecycle="update")
+        assert len(state["legs"]) == 1
+        clock.advance(10.)
+        status = await send(focus, sequence=3, lifecycle="update")
+        assert status.state == "FOCUSED" and len(state["legs"]) == 2
 
 
 async def test_takeover_while_holding_keeps_return_debt_without_automatic_command(focus):

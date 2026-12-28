@@ -178,6 +178,8 @@ class Visit:
         for key in ("movement_observed", "arrival_verified", "photo_verified", "return_verified", "recovery_required"):
             if type(result.get(key)) is bool:
                 evidence[key] = result[key]
+        if result.get("departure_not_sent") is True:
+            evidence["departure_not_sent"] = True
         if result.get("physical_state") in ("stopped", "moving", "unknown"):
             evidence["physical_state"] = result["physical_state"]
         for key in ("reason", "return_reason"):
@@ -204,6 +206,7 @@ class Visit:
 
     def _counts_valid(self, result, counts: dict) -> bool:
         if (self._acknowledged(result) is None
+                or (result.get("departure_not_sent") is True and result.get("status") != "failed")
                 or result.get("physical_state") != "stopped" or result.get("recovery_required") is not False
                 or any(result.get(k) != v for k, v in counts.items())
                 or any(type(result[k]) is not int for k in ("commands", "outbound_commands", "return_commands"))
@@ -213,10 +216,22 @@ class Visit:
             return False
         return True
 
-    def verified_receipt(self, result, command_id: str) -> bool:
+    def observation_expired_before_dispatch(self, result) -> bool:
+        if not self.reservations:
+            return (result.get("reason") == "optical_observation_unavailable"
+                    and self.departure_blocker in {"capture_expired", "observation_expired"})
+        return result.get("departure_not_sent") is True and result.get("reason") == "route_evidence_expired"
+
+    def verified_receipt(self, result, command_id: str, session_id: str = "") -> bool:
         decision = self.resolved.optical_point.decision
         if not self._matches(result, command_id) or not self._counts_valid(result, self.counts()):
             return False
+        if result.get("departure_not_sent") is True:
+            return (bool(session_id) and result.get("event_focus_id") == session_id
+                    and decision == "move" and result.get("status") == "failed"
+                    and self.outbound == 1 and not self.returning and not result["acknowledged_commands"]
+                    and result.get("return_pending") is False and not result["movement_observed"]
+                    and not result["arrival_verified"] and not result["photo_verified"] and not result["return_verified"])
         if self.reservations and not (self.returning and result["return_verified"]):
             return False
         if result.get("status") == "failed":

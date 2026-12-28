@@ -924,6 +924,63 @@ def test_preset_route_with_missed_transition_still_needs_independent_stop_and_ar
         assert movement["stop_requested_seconds"] == pytest.approx(scan.ATTEMPT_SECONDS)
 
 
+@pytest.mark.parametrize("case", ["valid", "stale", "same_view", "other_stream", "restart", "frozen", "no_route"])
+def test_preset_lost_transition_needs_new_displacement_and_stability(tmp_path, monkeypatch, case):
+    class InterruptedPreset(SimulatedCamera):
+        async def frame(self, **options):
+            if self.sequence == 7:
+                self.now += 1.032
+                if case == "same_view":
+                    self.pan = 0.
+                if case == "other_stream":
+                    self.capture_instance = "another-camera"
+            frame = await super().frame(**options)
+            frame["media_time"] = None
+            if case == "restart" and self.sequence >= 8:
+                frame["generation"] = 2
+            if case == "frozen" and self.sequence >= 8:
+                if self.sequence == 8:
+                    self.frozen = frame["image"]
+                frame["image"] = self.frozen
+            return frame
+
+        async def preset(self):
+            self.events.append(("preset", None))
+            self.target = (.2, 0.)
+            self.remaining_motion_frames = 5
+            return {"accepted": True, "command_kind": "goto_preset", "stale_after_execution": case == "stale"}
+
+    camera = InterruptedPreset()
+    _clock(monkeypatch, camera)
+    scanner = scan._Scan(camera, tmp_path, _progress, lambda: False, None)
+    scanner.acquired, scanner.physical_state = True, "stopped"
+
+    async def run():
+        return await scanner._move(camera.preset, allow_stationary=True,
+                                   route_stop_candidate=None if case == "no_route" else lambda _: True)
+
+    if case == "valid":
+        result = asyncio.run(run())
+        assert result["stable"] and result["evidence"]["has_motion_transition"]
+        assert result["frame"]["sequence"] > 8
+    else:
+        with pytest.raises(PanoramaCaptureError, match="motion_not_observed|stability_timeout"):
+            asyncio.run(run())
+    attempt = scanner.checkpoint["diagnostics"]["attempts"][0]
+    assert attempt["first_motion_transition_seconds"] < 1.
+    if case == "restart":
+        assert attempt["decoder_generation_changes"] == 1
+    else:
+        assert attempt["code_counts"]["observation_gap"] >= 1
+    assert _event_names(camera) == ["preset", "stop"]
+    assert bool(attempt.get("preset_gap_reacquired")) == (case in {"valid", "frozen"})
+    if case == "valid":
+        assert attempt["stop_reason"] == "visual_settled"
+        assert attempt["stop_requested_seconds"] < 4.
+        assert attempt["preset_gap_seconds"] == pytest.approx(1.132)
+        assert attempt["preset_gap_match"]["inliers"] >= 24
+
+
 def test_endpoint_commit_requires_a_new_unchanged_stream_window(tmp_path, monkeypatch):
     camera = SimulatedCamera()
     _clock(monkeypatch, camera)

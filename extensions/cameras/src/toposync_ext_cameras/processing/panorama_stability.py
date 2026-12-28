@@ -162,7 +162,9 @@ class VisualStabilityDetector:
         self._stop_received = now
         self._window.clear()
 
-    def arm_verified_endpoint_transition(self, evidence: dict[str, Any]) -> dict[str, Any]:
+    def arm_verified_endpoint_transition(
+        self, evidence: dict[str, Any], *, allow_repeated_samples: bool = True,
+    ) -> dict[str, Any]:
         """Seed a transition proven by a separate endpoint match.
 
         Some transports deliver the first new view only after a fast movement
@@ -355,7 +357,7 @@ class VisualStabilityDetector:
         # extend the endpoint window even when a motionless, low-entropy scene
         # encodes to identical pixels. Ordinary observation and initial
         # reference acquisition continue to reject repeated images.
-        self._allow_repeated_endpoint_samples = True
+        self._allow_repeated_endpoint_samples = allow_repeated_samples
         self._recovery_diagnostic = {
             "recovery_code": "verified_endpoint_transition",
             "recovery_metrics": metrics,

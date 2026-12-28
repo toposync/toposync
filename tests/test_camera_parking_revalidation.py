@@ -148,6 +148,27 @@ def test_body_evidence_can_explain_an_outline_change_but_not_a_departure(change)
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("departing", [True, False])
+def test_departure_ends_the_selected_stop_but_an_occlusion_can_keep_its_grace(departing):
+    async def scenario():
+        scene = ObservedScene(optical=True)
+        for tick, x in enumerate((.18, .31, .40, .40, .40, .40, .40)):
+            result = await scene.feed(tick, vehicle(x), vehicle(.76, "other"), stable=True, measured=True)
+        opened, = result
+        activity = opened.payload["parking_activity"]
+        assert activity["kind"] == "car_arrival"
+        # A different car moving must not veto the selected car's observation gap.
+        objects = [vehicle(.38)] if departing else []
+        closed, = await scene.feed(7, *objects, vehicle(.7, "other"), stable=True, measured=True)
+        assert closed.payload["parking_activity"]["occupancy_id"] == activity["occupancy_id"]
+        assert closed.payload["parking_activity"]["reason"] == ("stop_ended" if departing else "unconfirmed")
+        if departing:
+            assert any(item["vehicle"] == "car" and item["reason"] == "box_displaced"
+                       for item in scene.decisions[-1]["vehicle_transitions"])
+
+    asyncio.run(scenario())
+
+
 def test_external_turn_retains_a_short_vehicle_stop_but_not_person_time():
     async def scenario():
         scene = ObservedScene(optical=True)

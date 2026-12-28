@@ -486,6 +486,40 @@ async def test_direct_move_cannot_accept_an_expired_first_observation(native_tri
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("failure", ["veto", "unknown_stop", "after_dispatch"])
+async def test_first_preset_veto_requires_proven_non_dispatch_and_stop(native_trip, failure):
+    _, calibration = native_trip("calibration")
+    assert (await calibration.run())["return_verified"]
+    head, trip = native_trip("blocked", automatic=True, direct=True)
+    head.holding = {}
+    head.frame = head.refresh_stopped_frame
+    head.observed_view = lambda *args: None
+    trip.event_focus_id = "hold"
+
+    def expire():
+        if failure == "after_dispatch":
+            return
+        trip._last_guard_check -= 2
+        if failure == "unknown_stop":
+            head.physical_state = "stop_unconfirmed"
+
+    head.before_recall = expire
+    move = head.move
+
+    async def recall(destination, **options):
+        await move(destination, **options)
+        raise PanoramaCaptureError("route_evidence_expired")
+
+    head.move = recall
+    result = await trip.run()
+    assert result["status"] == "failed" and result["reservations"] == [1]
+    assert head.recalls == (["north"] if failure == "after_dispatch" else [])
+    assert not result["return_verified"] and not result["arrival_verified"]
+    assert bool(result.get("departure_not_sent")) == (failure == "veto")
+    assert result["recovery_required"] == trip.recovery.exists() == (failure != "veto")
+
+
+@pytest.mark.anyio
 async def test_direct_move_retains_accepted_point_during_preparation(native_trip, monkeypatch):
     from types import SimpleNamespace
     from toposync_ext_cameras import panorama_optical_decision as decision

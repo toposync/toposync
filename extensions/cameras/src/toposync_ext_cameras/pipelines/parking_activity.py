@@ -691,9 +691,14 @@ class ParkingActivityRuntime(TransformOperatorRuntime):
             reason = "superseded" if winner else "unconfirmed"
             ending = ("unknown", 0.)
             if self.current and not winner:
-                members = self.current.payload["parking_activity"]["members"]
-                vehicle = next(item["tracklet_id"] for item in members if item["role"] == "vehicle")
+                activity = self.current.payload["parking_activity"]
+                vehicle = next(item["tracklet_id"] for item in activity["members"] if item["role"] == "vehicle")
                 reason = diagnostics.get(vehicle, reason)
+                # A measured departure ends this stop. Only missing observations
+                # may keep a pending click alive at the last known location.
+                if any(change["vehicle"] == vehicle and change["previous_occupancy_id"] == activity["occupancy_id"]
+                       and change["reason"] in {"box_displaced", "maneuver"} for change in self.scene.transitions):
+                    reason = "stop_ended"
                 if (reason == "unconfirmed" and not located.get("continuity_only")
                         and self.full_source_size and self.full_source_size == _full_source_size(geometry)):
                     ending = _missing_member(self.current, packet, frame, timestamp)

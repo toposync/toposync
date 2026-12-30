@@ -27,9 +27,12 @@ export function useSpatialFraming(
   i18n: HostI18n,
   compositionId: string,
   initial: BoundsXZ | undefined,
-  automaticNotificationId: string | undefined,
+  notificationId: string | undefined,
   evidence: BoundsXZ | null | undefined,
+  autoFrameNotification?: boolean,
 ) {
+  // Older hosts provide an overlay but no request to move the camera.
+  const automaticNotificationId = autoFrameNotification ? notificationId : undefined;
   const [frame, setFrame] = useState<SpatialFrame>({ mode: "initial", bounds: initial });
   const frameRef = useRef(frame);
   const waitingForEvidence = useRef(Boolean(automaticNotificationId));
@@ -52,20 +55,24 @@ export function useSpatialFraming(
   useEffect(() => {
     const previous = selection.current;
     selection.current = { compositionId, initial, automaticNotificationId };
-    const changed = previous.compositionId !== compositionId
-      || previous.automaticNotificationId !== automaticNotificationId;
+    const compositionChanged = previous.compositionId !== compositionId;
+    const requestChanged = previous.automaticNotificationId !== automaticNotificationId;
     const areaChanged = previous.initial?.minX !== initial?.minX || previous.initial?.minZ !== initial?.minZ
       || previous.initial?.maxX !== initial?.maxX || previous.initial?.maxZ !== initial?.maxZ;
-    // An extension reporting the selected area late must respect a manual pan.
-    if (!changed && frameRef.current.mode === "manual" && !previous.initial) return;
-    if (changed) waitingForEvidence.current = Boolean(automaticNotificationId);
+    // Losing the request cancels pending evidence without undoing a pan or Show all.
+    if (compositionChanged || requestChanged) waitingForEvidence.current = Boolean(automaticNotificationId);
     if (waitingForEvidence.current && occurrence) {
       choose({ mode: "occurrence", bounds: occurrence });
-    } else if (changed || (areaChanged && frameRef.current.mode !== "occurrence")) {
+      return;
+    }
+    const mode = frameRef.current.mode;
+    const closedOccurrence = mode === "occurrence" && !notificationId;
+    const resetArea = areaChanged && mode !== "occurrence" && (previous.initial || mode !== "manual");
+    if (compositionChanged || (requestChanged && automaticNotificationId) || closedOccurrence || resetArea) {
       frameRef.current = { mode: "initial", bounds: initial };
       setFrame(frameRef.current);
     }
-  }, [compositionId, initial, automaticNotificationId, occurrence, choose]);
+  }, [compositionId, initial, notificationId, automaticNotificationId, occurrence, choose]);
 
   const showAll = initial && frame.mode === "initial";
   const controls = <>

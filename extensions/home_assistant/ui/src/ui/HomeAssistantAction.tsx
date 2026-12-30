@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useState } from "react";
 
 import type { CompositionElement, CompositionElementPatch, HostI18n, ToposyncHost } from "@toposync/plugin-api";
 
+import { useRepeatedPress } from "../../../../../frontend/shared/useRepeatedPress";
 import { readHomeAssistantItemRefs, readRecord, readString } from "../parsing";
 import { fetchHomeAssistantRegistry } from "../api/homeAssistantApi";
+import { boolStateForDomain, domainFromEntityId, requiresExplicitAction } from "../domain";
 import {
   canToggleHomeAssistantEntity,
   homeAssistantActionStatus,
@@ -11,6 +13,8 @@ import {
   useHomeAssistantLiveStates,
 } from "../liveStates";
 import type { HomeAssistantRegistryResponse } from "../types";
+
+const deviceStates = new Set(["open", "closed", "opening", "closing", "locked", "unlocked", "locking", "unlocking", "jammed"]);
 
 type HomeAssistantActionProps = {
   element: CompositionElement;
@@ -27,6 +31,7 @@ export function HomeAssistantAction({
   i18n,
 }: HomeAssistantActionProps): React.ReactElement {
   const { t } = i18n.useI18n();
+  const repeatedPress = useRepeatedPress();
   const props = readRecord(element.props);
   const serverId = readString(props.server_id).trim();
   const items = useMemo(() => readHomeAssistantItemRefs(props.items), [props.items]);
@@ -73,8 +78,14 @@ export function HomeAssistantAction({
       const meta = st?.toposync;
       const action = homeAssistantActionStatus(serverId, entityId);
       const canToggle = canToggleHomeAssistantEntity(serverId, entityId);
+      const domain = domainFromEntityId(entityId);
+      const explicit = requiresExplicitAction(domain);
+      const unstable = explicit && meta?.status === "current" && boolStateForDomain(domain, state ?? "") === null;
+      const moving = unstable &&
+        (state === "opening" || state === "closing" || state === "locking" || state === "unlocking");
+      const translateState = state === "on" || state === "off" || (explicit && state && deviceStates.has(state));
       const display = meta?.status === "current"
-        ? (state === "on" || state === "off" ? t("ext.home_assistant.action." + state) : state)
+        ? (translateState ? t("ext.home_assistant.action." + state) : state)
         : meta?.status === "removed" ? t("ext.home_assistant.action.removed")
         : meta?.last_known_state && meta.age_ms != null
           ? t("ext.home_assistant.action.historical", { seconds: Math.floor(meta.age_ms / 1000), value: meta.last_known_state })
@@ -84,11 +95,11 @@ export function HomeAssistantAction({
         items.find((i) => i.kind === "entity" && i.id === entityId)?.name ||
         entityId;
 
-      const feedback = action === "pending" ? t("ext.home_assistant.action.pending")
+      const feedback = unstable ? display : action === "pending" ? t("ext.home_assistant.action.pending")
         : action === "checking" && meta?.status === "current" ? t("ext.home_assistant.action.checking") : display;
-      return { entityId, label, state: feedback, canToggle, action };
+      return { entityId, label, state: feedback, canToggle, action, moving, displayedState: state ?? undefined };
     });
-  }, [items, selectedEntityIds, states, t]);
+  }, [items, selectedEntityIds, serverId, states, t]);
 
   return (
     <div>
@@ -115,7 +126,7 @@ export function HomeAssistantAction({
                     {row.entityId}
                     {row.state ? ` • ${row.state}` : ""}
                   </div>
-                  {row.action && row.action !== "pending" ? (
+                  {row.action && row.action !== "pending" && (!row.moving || row.action === "denied") ? (
                     <div role="alert">{t(row.action === "denied" ? "ext.home_assistant.action.denied" : "ext.home_assistant.action.unconfirmed")}</div>
                   ) : null}
                 </div>
@@ -123,9 +134,11 @@ export function HomeAssistantAction({
                   className="iconButton iconButtonPrimary"
                   type="button"
                   disabled={!row.canToggle}
-                  aria-busy={row.action === "pending"}
+                  aria-busy={row.action === "pending" || row.moving}
                   aria-label={t("ext.home_assistant.action.toggle")}
-                  onClick={() => void toggleHomeAssistantEntity(api, serverId, row.entityId)}
+                  onClick={event => {
+                    if (!repeatedPress(event)) void toggleHomeAssistantEntity(api, serverId, row.entityId, row.displayedState);
+                  }}
                 >
                   <i
                     className={["fa-solid", row.action === "pending" ? "fa-spinner fa-spin" : "fa-power-off"].join(" ")}

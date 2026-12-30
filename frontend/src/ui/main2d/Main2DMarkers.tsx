@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { CompositionElement, ElementType, Main2DMarker } from "@toposync/plugin-api";
 
+import { useRepeatedPress } from "../../../shared/useRepeatedPress";
 import { i18n } from "../../util/i18n";
 import { Icon } from "../Icon";
 import { Modal } from "../Modal";
@@ -25,6 +26,7 @@ function stateClass(marker: Main2DMarker) {
 export function Main2DMarkers({ elements, elementTypesById, markers, transform, viewportSize, onElementActivated }: Props) {
   const { t } = i18n.useI18n();
   const timers = useRef(new Map<string, number>());
+  const repeatedPress = useRepeatedPress();
   const [group, setGroup] = useState<Set<string> | null>(null);
   const entries = useMemo(() => clusterMain2DMarkers({
     markers, transform, thresholdPx: 44 * 0.92,
@@ -85,7 +87,7 @@ export function Main2DMarkers({ elements, elementTypesById, markers, transform, 
       return <button key={entry.id} type="button" data-viewport-marker=""
         className={["main2dMarkerButton", entry.className, stateClass(entry)].filter(Boolean).join(" ")}
         title={entry.title} aria-label={label(entry, action).description}
-        style={style} onClick={() => activate(entry.elementId, action ? "click" : "longpress")}
+        style={style} onClick={event => activate(entry.elementId, repeatedPress(event) ? "dblclick" : action ? "click" : "longpress")}
         onDoubleClick={() => activate(entry.elementId, "dblclick")}>
         <Icon name={entry.icon || "circle-dot"} />
       </button>;

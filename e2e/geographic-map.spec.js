@@ -628,6 +628,56 @@ test.describe('simplified main map', () => {
     expect(commands).toHaveLength(0);
   });
 
+  for (const action of ['wait', 'wait without area', 'zoom', 'show all', 'switch space']) test(`late occurrence position after an explicit selection and ${action}`, async ({ page, request }) => {
+    const composition = await (await request.get(`${backend}/api/composition`)).json();
+    const withoutArea = action === 'wait without area';
+    if (!withoutArea) composition.meta.initial_view_area_id = 'floor';
+    expect((await request.put(`${backend}/api/composition`, { data: composition })).ok()).toBe(true);
+    const updatePosition = async x => {
+      // An empty array requests the fixture's default trail. A missing coordinate produces no pin.
+      const trail = x === null ? [{}] : [{ x, z: 3 }, { x: x + 1, z: 4 }];
+      expect((await request.post(`${backend}/api/__geographic_fixture/notification`, { data: { trail } })).ok()).toBe(true);
+    };
+    await updatePosition(null);
+    await openMap(page);
+    const pin = page.locator('[data-notification-id]');
+    const frame = page.getByRole('button', { name: 'Frame occurrence', exact: true });
+    const control = page.locator('.geographicRecenter');
+    await page.locator('.notificationCard.isActive').click();
+    if (withoutArea) await expect(control).toHaveCount(0);
+    else await expect(control).toHaveText('Show all');
+    await expect(pin).toHaveCount(0);
+    await expect(frame).toHaveCount(0);
+    if (action === 'switch space') {
+      await page.getByRole('button', { name: 'Space: First', exact: true }).click();
+      await page.locator('.compositionSelectButton').filter({ hasText: 'Second' }).click();
+      await expect(page.getByRole('button', { name: 'Second switch', exact: true })).toBeInViewport();
+    } else if (!action.startsWith('wait')) {
+      if (action === 'zoom') await zoomOut(page);
+      else await control.click();
+      await expect(control).toHaveText('Return to initial area');
+    }
+    await updatePosition(150);
+    await expect(pin).toHaveCount(1);
+    if (action === 'switch space') {
+      await expect(pin).not.toBeInViewport();
+      await expect(frame).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Second switch', exact: true })).toBeInViewport();
+      return;
+    }
+    if (!action.startsWith('wait')) {
+      await expect(frame).toBeVisible();
+      await expect(pin).not.toBeInViewport();
+      await frame.click();
+    }
+    await expect(pin).toBeInViewport();
+    await expect(frame).toHaveCount(0);
+    await updatePosition(-150);
+    await expect(pin).toHaveCount(1);
+    await expect(pin).not.toBeInViewport();
+    expect(commands).toHaveLength(0);
+  });
+
   test('recenter appears after manual movement and realtime updates preserve the view', async ({ page, request }) => {
     await openMap(page);
     const map = page.locator('.geographicLeaflet');

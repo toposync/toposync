@@ -34,11 +34,13 @@ async def lab(monkeypatch):
         value, status = fixture.value, fixture.status
         if request.method == "POST":
             status = fixture.post_status
+            fixture.service = request.url.path
+            fixture.value = getattr(fixture, "post_state", value)
         if fixture.gate:
             gate, fixture.gate = fixture.gate, None
             fixture.started.set()
             await gate.wait()
-        return httpx.Response(status, json={"entity_id": ENTITY, "state": value, "attributes": {"private": 1}})
+        return httpx.Response(status, json={"entity_id": request.url.path.split("/")[-1], "state": value, "attributes": {"private": 1}})
 
     app.state.config_store = SimpleNamespace(get_settings=settings)
     extension = plugin.HomeAssistantExtension()
@@ -207,6 +209,35 @@ def test_stream_reconnect_snapshot_removal_and_credential_rotation(monkeypatch):
                     await anext(stream)
             finally:
                 await stream.aclose()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("domain,start,moving,end,service", [
+    ("cover", "open", "closing", "closed", "close_cover"),
+    ("cover", "closed", "opening", "open", "open_cover"),
+    ("lock", "locked", "unlocking", "unlocked", "unlock"),
+    ("lock", "unlocked", "locking", "locked", "lock"),
+])
+def test_primary_action_rechecks_stable_state_before_moving(monkeypatch, domain, start, moving, end, service):
+    async def run():
+        async with lab(monkeypatch) as ha:
+            payload = {"server_id": "local", "entity_id": f"{domain}.fixture"}
+            event = "home_assistant.primary_action_requested"
+            ha.post_status, ha.post_state = 200, moving
+            # Older clients also cannot reverse a movement in progress.
+            ha.value = moving
+            outcome = await ha.bus.emit(event, payload)
+            assert outcome.outcome.exception.status_code == 409
+            payload["expected_state"] = start
+            ha.value = end
+            outcome = await ha.bus.emit(event, payload)
+            assert outcome.outcome.exception.status_code == 409
+            assert "POST" not in ha.calls
+            ha.value = start
+            outcome = await ha.bus.emit(event, payload)
+            assert not outcome.outcome.exception
+            assert ha.service.endswith(f"/services/{domain}/{service}")
+            assert ha.calls.count("POST") == 1
     asyncio.run(run())
 
 

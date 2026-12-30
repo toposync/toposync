@@ -24,6 +24,7 @@ import {
   isBooleanStateDomain,
   readHomeAssistantSpecialView,
   readHomeAssistantViewMode,
+  requiresExplicitAction,
 } from "../domain";
 import {
   isFontAwesomeSolidIconAvailable,
@@ -145,7 +146,7 @@ export function createHomeAssistantElementType(i18n: HostI18n): ElementType {
         title: element.name || entityId || "Home Assistant",
         subtitle: element.name && entityId && entityId !== element.name ? entityId : "",
         icon: pending ? "spinner" : icon,
-        hasPrimaryAction: canToggleHomeAssistantEntity(serverId, entityId),
+        hasPrimaryAction: !requiresExplicitAction(domain) && canToggleHomeAssistantEntity(serverId, entityId),
         state: hasBooleanState ? (boolState === true ? "on" : boolState === false ? "off" : "unknown") : "neutral",
         className: "main2dHomeAssistantMarker",
       };
@@ -224,7 +225,9 @@ export function createHomeAssistantElementType(i18n: HostI18n): ElementType {
     },
     primaryAction: ({ element, api }) => {
       const props = readRecord(element.props);
-      return toggleHomeAssistantEntity(api, readString(props.server_id).trim(), resolvePrimaryEntityId(props));
+      const entityId = resolvePrimaryEntityId(props);
+      if (requiresExplicitAction(domainFromEntityId(entityId))) return false;
+      return toggleHomeAssistantEntity(api, readString(props.server_id).trim(), entityId);
     },
     create3D: ({ THREE, view, requestRender }, element) => {
       function getIconGeometry(iconName: string): { geometry: any; scale: number; key: string } {

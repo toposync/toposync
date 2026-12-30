@@ -131,6 +131,115 @@ test("speech keeps selections and draft through speaker expiry and recovery", as
 test.describe("Home Assistant action on mobile", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
+  async function devices(page, initial) {
+    const { composition } = await compositionFixture(page, { renderMode: "vector2d" });
+    const states = {};
+    const actions = [];
+    function update(entity, state) {
+      const sequence = (states[entity]?.toposync.sequence ?? 0) + 1;
+      states[entity] = { ...reading(state, sequence, 1, 30000), entity_id: entity };
+      return states[entity];
+    }
+    composition.elements = Object.entries(initial).map(([entity, state], index) => {
+      update(entity, state);
+      return {
+        id: entity, type: "com.toposync.home_assistant.item", name: entity,
+        position: { x: index * 4 - 2, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 },
+        props: { server_id: "local", items: [{ kind: "entity", id: entity }], primary_entity_id: entity },
+      };
+    });
+    await page.route("**/api/extensions", route => route.continue());
+    await page.route("**/api/home_assistant/local/stream?**", route => route.fulfill({ status: 204 }));
+    await page.route("**/api/home_assistant/local/states", route => route.fulfill({ json: states }));
+    const fixture = { actions, update, respond: null };
+    await page.route("**/api/events/home_assistant.primary_action_requested", route => {
+      const payload = route.request().postDataJSON().payload;
+      actions.push(payload);
+      return fixture.respond(route, payload.entity_id);
+    });
+    await page.goto("/");
+    return fixture;
+  }
+
+  test("two separate touch clicks cannot undo a fast confirmation without a native dblclick", async ({ page }) => {
+    const fixture = await devices(page, { [id]: "on" });
+    fixture.respond = (route, entity) => route.fulfill({ json: { result: {
+      live_state: fixture.update(entity, fixture.actions.length % 2 ? "off" : "on"),
+    } } });
+    const marker = page.locator(".main2dHomeAssistantMarker");
+    await expect(marker).toHaveClass(/isOn/);
+    await marker.tap();
+    await expect(marker).toHaveClass(/isOff/);
+    // WebKit delivers another single click even when Chromium would synthesize a dblclick.
+    await marker.dispatchEvent("click", { detail: 1 });
+    await expect(page.getByRole("dialog")).toContainText("Off");
+    expect(fixture.actions).toHaveLength(1);
+
+    // The first deliberate action in the detail is independent of the marker.
+    const button = page.getByRole("button", { name: "Toggle", exact: true });
+    await button.tap();
+    await expect(marker).toHaveClass(/isOn/);
+    await button.dispatchEvent("click", { detail: 1 });
+    await page.waitForTimeout(150);
+    expect(fixture.actions).toHaveLength(2);
+    await button.press("Enter");
+    await expect(marker).toHaveClass(/isOff/);
+    expect(fixture.actions).toHaveLength(3);
+  });
+
+  test("an earlier failure stays on its own device when another detail is open", async ({ page }) => {
+    const fixture = await devices(page, { [id]: "on", "light.second": "on" });
+    const response = deferred();
+    fixture.respond = async route => {
+      await response.promise;
+      await route.fulfill({ status: 503, json: {} });
+    };
+    const first = page.locator(`button[title="${id}"]`);
+    await expect(first).toHaveClass(/isOn/);
+    await first.tap();
+    await expect.poll(() => fixture.actions.length).toBe(1);
+    await page.locator('button[title="light.second"]').dblclick();
+    const detail = page.getByRole("dialog");
+    await expect(detail).toContainText("light.second");
+    await expect(first.locator(".fa-spinner")).toHaveCount(1);
+    response.resolve();
+    await expect(first.locator(".fa-spinner")).toHaveCount(0);
+    await expect(detail).toContainText("light.second");
+    await page.keyboard.press("Escape");
+    await first.tap();
+    await expect(detail).toContainText(id);
+    await expect(detail.getByRole("alert")).toContainText("Could not confirm");
+    expect(fixture.actions).toHaveLength(1);
+  });
+
+  for (const [entity, start, moving, end] of [
+    ["cover.window", "open", "closing", "closed"],
+    ["lock.front", "locked", "unlocking", "unlocked"],
+  ]) {
+    test(`${entity} needs an explicit command and a stable reading before another`, async ({ page }) => {
+      const fixture = await devices(page, { [entity]: start });
+      fixture.respond = route => route.fulfill({ json: { result: { live_state: fixture.update(entity, moving) } } });
+      const marker = page.locator(".main2dHomeAssistantMarker");
+      const toggle = page.getByRole("button", { name: "Toggle", exact: true });
+      await expect(marker).toHaveAttribute("aria-label", /Details for/);
+      await marker.tap();
+      await expect(toggle).toBeEnabled();
+      expect(fixture.actions).toEqual([]);
+      await toggle.tap();
+      const detail = page.getByRole("dialog");
+      await expect(detail.getByRole("status")).toContainText(new RegExp(moving, "i"));
+      await expect(toggle).toBeDisabled();
+      await page.keyboard.press("Escape");
+      await marker.tap();
+      await expect(toggle).toBeDisabled();
+      await expect(detail.getByRole("alert")).toHaveCount(0);
+      fixture.update(entity, end);
+      await expect(toggle).toBeEnabled();
+      await expect(detail.getByRole("alert")).toHaveCount(0);
+      expect(fixture.actions).toEqual([{ server_id: "local", entity_id: entity, expected_state: start }]);
+    });
+  }
+
   test("shortcut and reopened details share one toggle until confirmation", async ({ page }) => {
     const { composition, writes, unexpectedWrites } = await compositionFixture(page, { locale: "pt-BR", renderMode: "vector2d" });
     composition.elements = [{

@@ -304,7 +304,7 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
     notificationOverlayNotificationIdRef.current === activeNotification?.id
       ? notificationOverlayRef.current?.bounds?.() : null;
   const { frame, frameRef, interact, controls: framingControls } = useSpatialFraming(i18n,
-    compositionId, initialViewBounds, autoFrameNotification === false ? undefined : activeNotification?.id, evidence);
+    compositionId, initialViewBounds, activeNotification?.id, evidence, autoFrameNotification);
 
   function syncNotificationOverlay(): void {
     const overlay = notificationOverlayRef.current;

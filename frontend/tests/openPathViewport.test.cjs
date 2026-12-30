@@ -261,6 +261,14 @@ test("initial view follows a unique local area and ignores unavailable or invali
   assert.equal(resolve("room", [area], { ...shape, layerGroup: "walls" }), undefined);
   assert.equal(resolve("room", [area], {}), undefined);
   assert.equal(resolve("room", [area], { ...shape, getMain2DBounds() { throw new Error("unavailable"); } }), undefined);
+  const polygon = { ...shape, editorPath: "polygon" };
+  const origin = { x: 0, y: 0, z: 0 };
+  const vertices = [{ x: 0, z: 0 }, { x: 2, z: 2 }, { x: 4, z: 4 }];
+  const room = { ...area, position: origin, rotation: origin, props: { ...area.props, vertices } };
+  // A diagonal has nonzero extents along both axes, but encloses no area.
+  assert.equal(resolve("room", [room], polygon), undefined);
+  vertices[1].z = 3;
+  assert.equal(resolve("room", [room], polygon).element, room);
   for (const extent of [0, -1, Infinity, NaN]) {
     area.props.extent = extent;
     assert.equal(resolve("room"), undefined);

@@ -85,13 +85,18 @@ export function isBooleanStateDomain(domain: string): boolean {
   return BOOLEAN_STATE_DOMAINS.has(domain.toLowerCase());
 }
 
+export function requiresExplicitAction(domain: string): boolean {
+  const d = domain.toLowerCase();
+  return d === "lock" || d === "cover";
+}
+
 export function boolStateForDomain(domain: string, rawState: string): boolean | null {
   const d = domain.toLowerCase();
   const s = rawState.trim().toLowerCase();
   if (!s || s === "unknown" || s === "unavailable") return null;
 
-  if (d === "lock") return s === "locked";
-  if (d === "cover") return s === "closed" || s === "closing";
+  if (d === "lock") return s === "locked" ? true : s === "unlocked" ? false : null;
+  if (d === "cover") return s === "closed" ? true : s === "open" ? false : null;
   if (d === "climate") return s !== "off";
 
   return s === "on";

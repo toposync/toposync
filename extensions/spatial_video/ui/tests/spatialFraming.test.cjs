@@ -75,7 +75,7 @@ test("two-finger zoom keeps the anchor, rotation and late scene bounds preserve 
   assert.ok(camera.position.equals(manual));
 });
 
-test("implicit evidence stays available, explicit evidence fits once, manual framing survives late data", () => {
+function spatialView() {
   // Exercise the same state and control callbacks used by both renderers.
   let cursor, effect;
   const slots = [];
@@ -90,26 +90,85 @@ test("implicit evidence stays available, explicit evidence fits once, manual fra
   };
   const { useSpatialFraming, pinBounds } = load("spatialFraming.tsx", name => name === "react" ? hooks : require(name));
   const evidence = pinBounds({ x: -55, z: 44, trail: [{ x: -51, z: 40 }] });
-  function render(id, occurrence, composition = "ground") {
+  function render(id, occurrence, { composition = "ground", initial = room, automatic } = {}) {
     cursor = 0;
-    const view = useSpatialFraming({ t: key => key }, composition, room, id, occurrence);
+    const view = useSpatialFraming({ t: key => key }, composition, initial ?? undefined, id, occurrence, automatic);
     effect();
     return view;
   }
-  const start = render(undefined, evidence);
+  return { render, evidence };
+}
+
+test("implicit evidence stays available, explicit evidence fits once, manual framing survives late data", () => {
+  const { render, evidence } = spatialView();
+  const passive = { automatic: false };
+  render("selected", evidence, passive);
+  const start = render("selected", evidence, passive);
   assert.equal(start.frame.mode, "initial");
   assert.equal(start.controls.props.children[0].props.children, "core.ui.initial_view.show_all");
   assert.ok(start.controls.props.children[1]);
-  render("selected", evidence);
-  const framed = render("selected", evidence);
+  const selected = { automatic: true };
+  render("selected", evidence, selected);
+  const framed = render("selected", evidence, selected);
   assert.equal(framed.frame.mode, "occurrence");
   assert.ok(framed.frame.bounds.minX < -55 && framed.frame.bounds.maxX > -51);
   framed.controls.props.children[0].props.onClick();
-  render("selected", evidence);
-  assert.equal(render("selected", evidence).frame.mode, "initial");
-  render("late", null).interact();
-  render("late", evidence);
-  assert.equal(render("late", evidence).frame.mode, "manual");
-  render(undefined, null, "second");
-  assert.equal(render(undefined, null, "second").frame.mode, "initial");
+  render("selected", evidence, selected);
+  assert.equal(render("selected", evidence, selected).frame.mode, "initial");
+  render("late", null, selected).interact();
+  render("late", evidence, selected);
+  assert.equal(render("late", evidence, selected).frame.mode, "manual");
+  render(undefined, null, { composition: "second" });
+  assert.equal(render(undefined, null, { composition: "second" }).frame.mode, "initial");
+});
+
+test("passive updates and an older host keep the overview without an initial area", () => {
+  const { render, evidence } = spatialView();
+  const legacy = { initial: null };
+  const passive = { initial: null, automatic: false };
+  render("first", evidence, legacy);
+  const start = render("first", evidence, legacy);
+  assert.equal(start.frame.mode, "initial");
+  assert.equal(start.frame.bounds, undefined);
+  start.controls.props.children[1].props.onClick();
+  const framed = render("first", evidence, passive);
+  assert.equal(framed.frame.mode, "occurrence");
+  framed.interact();
+  render("second", evidence, passive);
+  assert.equal(render("second", evidence, passive).frame.mode, "manual");
+});
+
+test("losing a request preserves a manual view and a new selection can frame late evidence", () => {
+  const { render, evidence } = spatialView();
+  const selected = { automatic: true };
+  const passive = { automatic: false };
+  render("first", evidence, selected);
+  render("first", evidence, selected).interact();
+  render("second", evidence, passive);
+  assert.equal(render("second", evidence, passive).frame.mode, "manual");
+  render("second", null, selected);
+  render("second", evidence, selected);
+  assert.equal(render("second", evidence, selected).frame.mode, "occurrence");
+  render(undefined, null, passive);
+  assert.equal(render(undefined, null, passive).frame.bounds, room);
+});
+
+test("show all cancels a pending request and reopening it frames the occurrence", () => {
+  const { render, evidence } = spatialView();
+  const selected = { automatic: true };
+  const passive = { automatic: false };
+  render("first", null, selected).controls.props.children[0].props.onClick();
+  render("second", evidence, passive);
+  const overview = render("second", evidence, passive);
+  assert.equal(overview.frame.mode, "all");
+  render("first", evidence, selected);
+  assert.equal(render("first", evidence, selected).frame.mode, "occurrence");
+});
+
+test("a passive notification cannot supply evidence for an earlier request", () => {
+  const { render, evidence } = spatialView();
+  const passive = { automatic: false };
+  render("first", null, { automatic: true });
+  render("second", evidence, passive);
+  assert.equal(render("second", evidence, passive).frame.bounds, room);
 });

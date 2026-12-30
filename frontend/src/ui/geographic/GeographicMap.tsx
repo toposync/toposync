@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import type { BoundsXZ, ElementType, Notification, NotificationRenderer } from "@toposync/plugin-api";
@@ -22,7 +22,7 @@ export type GeographicView = MapView & {
   target?: MapView & { notificationId: string | null; framing: Framing };
 };
 
-export function GeographicMap({ viewState, editing = false, initialViewBounds, compositions, activeCompositionId, elementTypesById, notifications, notificationRenderers, activeNotificationId, framingNotificationId = activeNotificationId, onAnchorChange, onActivate, onNotification, onImage }: {
+export function GeographicMap({ viewState, editing = false, initialViewBounds, compositions, activeCompositionId, elementTypesById, notifications, notificationRenderers, activeNotificationId, framingNotificationId: requestedId = activeNotificationId, onAnchorChange, onActivate, onNotification, onImage }: {
   viewState?: React.MutableRefObject<GeographicView | null>; editing?: boolean;
   initialViewBounds?: BoundsXZ; framingNotificationId?: string | null;
   compositions: Composition[]; activeCompositionId: string; elementTypesById: Record<string, ElementType>;
@@ -43,6 +43,9 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
     return corners && L.latLngBounds(corners);
   }, [initialViewBounds, active]);
   const initialAreaKey = initialArea?.toBBoxString();
+  // Preserve the existing opening fit without an area. Only an explicit choice
+  // can request another fit when coordinates are missing at selection time.
+  const framingNotificationId = initialArea ? requestedId : activeNotificationId;
   const saved = useRef(viewState?.current?.compositionId === activeCompositionId && viewState.current.initialAreaKey === initialAreaKey
     && (!initialArea || !framingNotificationId || viewState.current.target?.notificationId === framingNotificationId)
     ? viewState.current : null);
@@ -52,7 +55,8 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
   });
   const previousNotificationId = useRef(framingNotificationId);
   const previousCompositionId = useRef(activeCompositionId);
-  useEffect(() => {
+  // Register the request before the next gesture can cancel it.
+  useLayoutEffect(() => {
     if (previousCompositionId.current !== activeCompositionId) {
       previousCompositionId.current = activeCompositionId;
       previousNotificationId.current = framingNotificationId;
@@ -66,9 +70,11 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
   const targetNotificationId = previousCompositionId.current === activeCompositionId && selection.compositionId === activeCompositionId ? selection.notificationId : null;
   const target = useRef(saved.current?.target ?? null);
   const [framing, setFraming] = useState<Framing>(target.current?.framing ?? "all");
-  const [locatedNotificationId, setLocatedNotificationId] = useState(target.current?.notificationId ?? null);
-  const fitKey = JSON.stringify([activeCompositionId, targetNotificationId, initialAreaKey]);
+  const [locatedNotificationId, setLocatedNotificationId] = useState<string | null>(null);
+  const hasFrameRequest = Boolean(targetNotificationId && targetNotificationId === requestedId);
+  const fitKey = JSON.stringify([activeCompositionId, targetNotificationId, initialAreaKey, hasFrameRequest]);
   const lastFitted = useRef(saved.current ? fitKey : null);
+  const pendingPosition = useRef<string | null>(null);
   const applyingView = useRef(false);
   const manualMovement = useRef(false);
   const [away, setAway] = useState(false);
@@ -104,6 +110,7 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
     observer.observe(container.current);
     return () => { observer.disconnect(); instance.remove(); };
   }, []);
+  const selectedNotification = targetNotificationId ? notifications.find(item => item.id === targetNotificationId) : undefined;
   const targetBounds = useCallback((requested: Framing) => {
     const bounds = L.latLngBounds([]);
     const longitude = active?.reference.longitude ?? positioned[0]?.reference.longitude ?? 0;
@@ -111,16 +118,19 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
       try {
         const location = localToGeographic(point, reference);
         bounds.extend([location.lat, longitudeNear(location.lng, longitude)]);
-      } catch { /* Invalid evidence cannot extend the target bounds. */ }
+        return true;
+      } catch { return false; }
     };
-    const notification = requested === "notification" ? notifications.find(item => item.id === targetNotificationId) : undefined;
+    const notification = requested === "notification" ? selectedNotification : undefined;
     const renderer = notificationRenderers.find(item => item.type === notification?.type);
     if (notification) for (const { composition, reference } of positioned) {
       let overlay: import("@toposync/plugin-api").Notification2DOverlay | null | undefined;
       try {
         overlay = renderer?.create2DOverlay?.({ compositionId: composition.id, elements: composition.elements }, notification, { openImage: () => undefined });
         const pin = overlay?.pin();
-        if (pin) for (const point of [pin, ...(pin.trails ?? (pin.trail ? [pin.trail] : [])).flat()]) extend(point, reference);
+        if (pin && extend(pin, reference)) {
+          for (const point of pin.trails?.flat() ?? pin.trail ?? []) extend(point, reference);
+        }
       } catch { /* One unavailable composition must not block the others. */ }
       finally { overlay?.dispose?.(); }
     }
@@ -131,11 +141,14 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
       for (const point of [{ x: local.minX, z: local.minZ }, { x: local.maxX, z: local.maxZ }, { x: local.minX, z: local.maxZ }, { x: local.maxX, z: local.minZ }, { x: 0, z: 0 }]) extend(point, active.reference);
     }
     return { bounds, maxZoom: 22, framing: "all" as const };
-  }, [positioned, active, initialArea, elementTypesById, notifications, notificationRenderers, targetNotificationId]);
-  const recenter = useCallback((requested: Framing = "notification") => {
+  }, [positioned, active, initialArea, elementTypesById, selectedNotification, notificationRenderers]);
+  const recenter = useCallback((requested: Framing = "notification", latePosition = false) => {
     if (!map) return false;
     const { bounds, maxZoom, framing } = targetBounds(requested);
     if (requested === "notification") setLocatedNotificationId(framing === "notification" ? targetNotificationId : null);
+    // A gesture cancels the automatic fit, but a new position still enables the frame button.
+    if (latePosition && (framing !== "notification" || pendingPosition.current !== fitKey)) return false;
+    if (framing === "notification") pendingPosition.current = null;
     if (!bounds.isValid()) { target.current = null; setAway(false); return false; }
     applyingView.current = true;
     map.fitBounds(bounds, { padding: [56, 56], maxZoom, animate: false });
@@ -147,18 +160,30 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
     setAway(false);
     if (viewState) viewState.current = { compositionId: activeCompositionId, initialAreaKey, center: target.current.center, zoom: target.current.zoom, target: target.current };
     return true;
-  }, [map, targetBounds, targetNotificationId, activeCompositionId, initialAreaKey, viewState]);
-  useEffect(() => {
-    if (!map || lastFitted.current === fitKey) return;
+  }, [map, targetBounds, targetNotificationId, activeCompositionId, initialAreaKey, viewState, fitKey]);
+  useLayoutEffect(() => {
+    if (!map) return;
+    if (lastFitted.current === fitKey) {
+      if (hasFrameRequest && locatedNotificationId !== targetNotificationId) {
+        recenter("notification", true);
+      }
+      return;
+    }
+    pendingPosition.current = null;
     // Late area renderers and automatic notification changes must not override a manual view.
     const previous = viewState?.current;
-    if (away && initialArea && previous?.compositionId === activeCompositionId &&
+    const passiveSelection = activeNotificationId && !targetNotificationId && target.current?.notificationId;
+    if ((away || passiveSelection) && initialArea && previous?.compositionId === activeCompositionId &&
         (!previous.initialAreaKey || previous.initialAreaKey === initialAreaKey) &&
         (!targetNotificationId || target.current?.notificationId === targetNotificationId)) {
       previous.initialAreaKey = initialAreaKey;
+      if (target.current) target.current.notificationId = targetNotificationId;
       lastFitted.current = fitKey;
-    } else if (recenter()) lastFitted.current = fitKey;
-  }, [map, activeCompositionId, targetNotificationId, initialArea, initialAreaKey, fitKey, viewState, away, recenter]);
+    } else if (recenter()) {
+      lastFitted.current = fitKey;
+      if (hasFrameRequest && target.current?.framing !== "notification") pendingPosition.current = fitKey;
+    }
+  }, [map, activeCompositionId, activeNotificationId, targetNotificationId, hasFrameRequest, locatedNotificationId, initialArea, initialAreaKey, fitKey, viewState, away, recenter]);
   useEffect(() => {
     if (!map || !initialArea || away || framing === "notification") return;
     const resize = () => { recenter(framing); };
@@ -176,7 +201,11 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
       if (viewState) viewState.current = { compositionId: activeCompositionId, initialAreaKey, center: [center.lat, center.lng], zoom: map.getZoom(), target: target.current ?? undefined };
       if (manualMovement.current && !applyingView.current) { updateAway(); manualMovement.current = false; }
     };
-    const movedManually = () => { if (!applyingView.current) manualMovement.current = true; };
+    const movedManually = () => {
+      if (applyingView.current) return;
+      pendingPosition.current = null;
+      manualMovement.current = true;
+    };
     const keyboard = (event: KeyboardEvent) => { if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) movedManually(); };
     updateAway();
     map.on("dragstart boxzoomstart zoomstart", movedManually);
@@ -233,7 +262,10 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
     <div className="geographicMapStage">
       <div ref={container} className="geographicLeaflet" aria-label={t("core.map.aria")} />
       {!editing && (initialArea || away) && <button type="button" className="chipButton geographicRecenter"
-        onClick={() => recenter(!initialArea ? "notification" : showAll ? "all" : "initial")}>
+        onClick={() => {
+          pendingPosition.current = null;
+          recenter(!initialArea ? "notification" : showAll ? "all" : "initial");
+        }}>
         <Icon name="location-crosshairs" /> {t(returnLabel)}
       </button>}
       {!editing && initialArea && targetNotificationId && targetNotificationId === locatedNotificationId && (away || framing !== "notification") &&

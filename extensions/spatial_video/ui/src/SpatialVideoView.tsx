@@ -385,7 +385,7 @@ export function SpatialVideoView({ i18n, onConfigureElement,
 
   const pinData = useMemo(() => notificationOverlay?.pin(), [notificationOverlay, version]);
   const { frame, frameRef, interact, controls } = useSpatialFraming(i18n, compositionId, initialViewBounds,
-    autoFrameNotification === false ? undefined : activeNotification?.id, pinBounds(pinData));
+    activeNotification?.id, pinBounds(pinData), autoFrameNotification);
   const notificationPin = useMemo(() => {
     if (!pinData) return null;
 

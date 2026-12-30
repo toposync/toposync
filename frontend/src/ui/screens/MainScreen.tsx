@@ -56,7 +56,7 @@ type Props = {
   compositionName: string;
   georeference: unknown;
   initialViewBounds?: BoundsXZ;
-  autoFrameNotification?: boolean;
+  hasRequestedFrame: boolean;
   compositions: CompositionSummary[];
   activeCompositionId: string;
   compositionLoaded: boolean;
@@ -403,7 +403,7 @@ export function MainScreen({
   compositionName,
   georeference,
   initialViewBounds,
-  autoFrameNotification = true,
+  hasRequestedFrame,
   compositions,
   activeCompositionId,
   compositionLoaded,
@@ -480,6 +480,7 @@ export function MainScreen({
   const [isRenderViewSelectorOpen, setIsRenderViewSelectorOpen] = useState(false);
   const [isCameraLiveModalOpen, setIsCameraLiveModalOpen] = useState(false);
   const [activeElementId, setActiveElementId] = useState<string | null>(null);
+  const activationRevision = useRef(0);
   const [imageModal, setImageModal] = useState<{ url: string; title: string; subtitle?: string } | null>(null);
   const [historyAssistantId, setHistoryAssistantId] = useState<string | null>(null);
   const previousHistorySelection = useRef<string | null>(null);
@@ -551,6 +552,10 @@ export function MainScreen({
       return "3d";
     }
   });
+  useLayoutEffect(() => {
+    activationRevision.current++;
+    setActiveElementId(null);
+  }, [activeCompositionId, renderMode]);
   const streamingAvailability = useContext(StreamingAvailabilityContext);
   const [cameraLiveViews, setCameraLiveViews] = useState<StreamingCameraLiveView[]>([]);
   const [cameraLiveViewsLoading, setCameraLiveViewsLoading] = useState(true);
@@ -1027,19 +1032,19 @@ export function MainScreen({
 
     if (!el || !def) return;
 
-    if (intent === "dblclick" || intent === "longpress") {
-      setActiveElementId(elementId);
-      return;
-    }
-
+    const revision = ++activationRevision.current;
     if (intent === "click" && def.primaryAction) {
+      // A late failure belongs to this element, even if another detail is now open.
+      const showDetails = () => {
+        if (revision === activationRevision.current) setActiveElementId(elementId);
+      };
       Promise.resolve(def.primaryAction({ element: el, api, update: (patch) => updateElement(el.id, patch) }))
         .then((handled) => {
-          if (!handled) setActiveElementId(elementId);
+          if (!handled) showDetails();
         })
         .catch((err) => {
           console.error(`[primaryAction:${el.type}]`, err);
-          setActiveElementId(elementId);
+          showDetails();
         });
       return;
     }
@@ -1101,6 +1106,9 @@ export function MainScreen({
     [renderViews],
   );
   const activeRenderView = orderedRenderViews.find((view) => view.id === renderMode) ?? null;
+  // The floor plans and 3D include the notification in their full-scene fit.
+  // The map and extensions also need to distinguish user choices from feed updates.
+  const autoFrameNotification = !initialViewBounds || hasRequestedFrame;
 
   useEffect(() => {
     setIsRenderViewSelectorOpen(false);
@@ -1195,7 +1203,7 @@ export function MainScreen({
             <div className={`registeredRenderView notificationSpatialViewport${notificationsOpen ? " withNotifications" : ""}`}>
             <MainGeographicViewport viewState={geographicView} compositionId={activeCompositionId} compositionName={compositionName} georeference={georeference}
               elements={elements} elementTypesById={elementTypesById} notifications={activeNotification && !notifications.some(item => item.id === activeNotification.id) ? [...notifications, activeNotification] : notifications}
-              initialViewBounds={initialViewBounds} framingNotificationId={autoFrameNotification ? activeNotificationId : null}
+              initialViewBounds={initialViewBounds} framingNotificationId={hasRequestedFrame ? activeNotificationId : null}
               notificationRenderers={notificationRenderers} activeNotificationId={activeNotificationId}
               onActivateComposition={onActivateComposition} onElementActivated={handleElementActivated}
               onNotification={id => { onSelectNotification(id); setNotificationsOpen(true); setNotificationsExpanded(false); }}
@@ -1233,7 +1241,7 @@ export function MainScreen({
                 onConfigureElement: (id, action) => onEditComposition(action, id),
                 compositionId: activeCompositionId,
                 initialViewBounds,
-                autoFrameNotification,
+                autoFrameNotification: hasRequestedFrame,
                 compositionName,
                 elements,
                 elementTypesById,

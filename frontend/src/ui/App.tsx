@@ -1679,7 +1679,7 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
           compositionName={compositionLabel}
           georeference={composition.meta?.georeference}
           initialViewBounds={initialViewArea?.bounds}
-          autoFrameNotification={!initialViewArea || hasRequestedFrame || Boolean(scopedHistory)}
+          hasRequestedFrame={hasRequestedFrame || Boolean(scopedHistory)}
           compositions={compositionLabels}
           activeCompositionId={activeCompositionId}
           compositionLoaded={compositionLoaded}

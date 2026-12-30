@@ -171,6 +171,7 @@ class ServiceCallRequest(BaseModel):
 class PrimaryActionRequest(BaseModel):
     server_id: str
     entity_id: str
+    expected_state: str | None = None
 
 
 class HomeAssistantServicePublic(BaseModel):
@@ -712,17 +713,21 @@ class HomeAssistantExtension(BaseExtension):
             if current_state_obj is None:
                 raise HTTPException(status_code=503, detail="Home Assistant state unavailable")
             current_state_lower = current_state_obj["state"].strip().lower()
-            is_locked = current_state_lower == "locked"
-            is_cover_open = current_state_lower not in {"", "unknown", "unavailable", "closed", "closing"}
+            if domain in {"cover", "lock"}:
+                stable_states = {"open", "closed"} if domain == "cover" else {"locked", "unlocked"}
+                if current_state_lower not in stable_states or (
+                    body.expected_state is not None and body.expected_state != current_state_lower
+                ):
+                    raise HTTPException(status_code=409, detail="Home Assistant state changed or is not stable")
             is_climate_on = current_state_lower not in {"", "unknown", "unavailable", "off"}
 
             async def _toggle() -> Any:
                 if domain == "lock":
-                    if is_locked:
+                    if current_state_lower == "locked":
                         return await _call_service(server, "lock", "unlock", {"entity_id": entity_id})
                     return await _call_service(server, "lock", "lock", {"entity_id": entity_id})
                 if domain == "cover":
-                    if is_cover_open:
+                    if current_state_lower == "open":
                         return await _call_service(server, "cover", "close_cover", {"entity_id": entity_id})
                     return await _call_service(server, "cover", "open_cover", {"entity_id": entity_id})
                 if domain == "climate":

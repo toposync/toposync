@@ -11,6 +11,7 @@ export function resolveInitialViewArea(
   const definition = definitions[element.type];
   if (definition?.layerGroup !== "areas" || !definition.getMain2DBounds) return;
   try {
+    if (definition.editorPath === "polygon" && !validGeometry(element, definition.editorPath)) return;
     const bounds = definition.getMain2DBounds(element);
     if (!bounds) return;
     const { minX, maxX, minZ, maxZ } = bounds;

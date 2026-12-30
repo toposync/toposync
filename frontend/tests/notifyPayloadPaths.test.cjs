@@ -182,3 +182,28 @@ test("disabling realtime also disables ephemeral image configuration", () => {
   assert.equal(app.config().realtime, false);
   assert.equal(app.config().include_ephemeral_image, false);
 });
+
+test("stored image policies are advanced, localized and preserve unrelated configuration", () => {
+  const initial = { realtime: true, title: "Arrival" };
+  const selector = (app) => elements(app.render()).find((element) =>
+    element.type === "select" && ["legacy", "latest_for_input"].includes(element.props.value));
+  assert.equal(selector(harness(initial, "en", false)), undefined);
+  for (const locale of ["en", "pt-BR"]) {
+    const app = harness(initial, locale);
+    assert.equal(selector(app).props.value, "legacy");
+    assert.equal(app.updates(), 0);
+    selector(app).props.onChange({ target: { value: "latest_for_input" } });
+    const input = elements(app.render()).find((element) => element.type === "input" && element.props.placeholder === "main");
+    input.props.onChange({ target: { value: "crop" } });
+    assert.deepEqual(json(app.config()), { ...initial, stored_image_policy: "latest_for_input", input_artifact_name: "crop" });
+    const restored = harness(json(app.config()), locale);
+    assert.equal(selector(restored).props.value, "latest_for_input");
+    const html = renderToStaticMarkup(restored.render());
+    for (const suffix of ["", ".legacy", ".latest_for_input", ".hint"]) {
+      const key = prefix + "stored_image_policy" + suffix;
+      assert.ok(html.includes(dictionaries[locale][key]));
+      assert.notEqual(dictionaries.en[key], dictionaries["pt-BR"][key]);
+    }
+    assert.doesNotMatch(html, /core\.ui\.pipelines\.panels\.notify\.stored_image_policy/);
+  }
+});

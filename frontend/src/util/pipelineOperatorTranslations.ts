@@ -2,6 +2,8 @@ import type { TranslationBundle } from "@toposync/plugin-api";
 
 export const pipelineOperatorTranslations: TranslationBundle = {
   "en": {
+    "core.ui.pipelines.operator_name.vision.best_frame": "Best frame",
+    "core.ui.pipelines.operator_description.vision.best_frame": "Compare image quality before detection, select annotated scenes or keep improving evidence for each tracked object.",
     "core.ui.pipelines.panels.publish_video.publication_quality.quad_grid": "Lightweight grid",
     "core.ui.pipelines.select.create": "Add {{value}}",
     "core.ui.pipelines.operator_name.camera.audio_correlation": "Compare audio sources",
@@ -510,6 +512,8 @@ export const pipelineOperatorTranslations: TranslationBundle = {
     "core.ui.pipelines.panels.yolo.category.toothbrush": "Toothbrush",
   },
   "pt-BR": {
+    "core.ui.pipelines.operator_name.vision.best_frame": "Melhor quadro",
+    "core.ui.pipelines.operator_description.vision.best_frame": "Compara imagens antes da detecção, seleciona cenas anotadas ou preserva as melhores evidências de cada objeto rastreado.",
     "core.ui.pipelines.panels.publish_video.publication_quality.quad_grid": "Grade leve",
     "core.ui.pipelines.select.create": "Adicionar {{value}}",
     "core.ui.pipelines.operator_name.camera.audio_correlation": "Comparar fontes de áudio",

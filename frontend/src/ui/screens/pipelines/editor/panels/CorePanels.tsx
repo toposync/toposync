@@ -1321,6 +1321,7 @@ export function NotifyConfigCard({ config, showAdvanced, onUpdateConfig }: Notif
   const updateIntervalSecondsRaw = Number((config as any).update_interval_seconds ?? 1.0);
   const updateIntervalSeconds = Number.isFinite(updateIntervalSecondsRaw) ? Math.max(0, Math.min(60, updateIntervalSecondsRaw)) : 1.0;
   const notificationType = textConfigValue((config as any).notification_type, "pipelines.event");
+  const storedImagePolicy = textConfigValue(config.stored_image_policy, "legacy");
   const dedupeKeyTemplate = textConfigValue((config as any).dedupe_key_template, "{{subject.id}}");
   const payloadPaths = Array.isArray(config.include_payload_paths)
     ? config.include_payload_paths.filter((value): value is string => typeof value === "string")
@@ -1436,6 +1437,36 @@ export function NotifyConfigCard({ config, showAdvanced, onUpdateConfig }: Notif
 
       {showAdvanced ? (
         <>
+          <label className="pipelinesLabel">
+            <span>{t("core.ui.pipelines.panels.notify.stored_image_policy")}</span>
+            <select
+              className="pipelinesSelect"
+              value={storedImagePolicy}
+              onChange={(event) => {
+                const policy = event.target.value;
+                onUpdateConfig((prev) => ({ ...prev, stored_image_policy: policy }));
+              }}
+            >
+              <option value="legacy">{t("core.ui.pipelines.panels.notify.stored_image_policy.legacy")}</option>
+              <option value="latest_for_input">{t("core.ui.pipelines.panels.notify.stored_image_policy.latest_for_input")}</option>
+            </select>
+          </label>
+          <label className="pipelinesLabel">
+            <span>{t("core.ui.pipelines.panels.store_images.input_artifact")}</span>
+            <input
+              className="pipelinesInput"
+              type="text"
+              value={textConfigValue(config.input_artifact_name)}
+              placeholder={t("core.ui.pipelines.panels.store_images.input_artifact_placeholder", {}, "main")}
+              onChange={(event) => {
+                const name = event.target.value;
+                onUpdateConfig((prev) => ({ ...prev, input_artifact_name: name }));
+              }}
+            />
+          </label>
+          {storedImagePolicy === "latest_for_input" && (
+            <div className="pipelinesStepHint">{t("core.ui.pipelines.panels.notify.stored_image_policy.hint")}</div>
+          )}
           <label className="pipelinesLabel">
             <span>{t("core.ui.pipelines.panels.notify.notification_type")}</span>
             <input

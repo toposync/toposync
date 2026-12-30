@@ -1869,6 +1869,10 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.panels.notify.priority.high": "High",
     "core.ui.pipelines.panels.notify.priority.silent_hint":
       "Saved in history and can direct cinematic transmissions, but does not appear in the normal notifications list.",
+    "core.ui.pipelines.panels.notify.stored_image_policy": "Saved notification image",
+    "core.ui.pipelines.panels.notify.stored_image_policy.legacy": "Highest confidence at closing",
+    "core.ui.pipelines.panels.notify.stored_image_policy.latest_for_input": "Latest saved input image",
+    "core.ui.pipelines.panels.notify.stored_image_policy.hint": "Uses only images saved under the input name. If none are available, the notification has no photo.",
     "core.ui.pipelines.panels.notify.realtime": "Realtime updates",
     "core.ui.pipelines.panels.notify.ephemeral_image": "Live image, without saving",
     "core.ui.pipelines.panels.notify.ephemeral_image_hint": "Optional, realtime only. Sends an image only to the selected notification detail, expiring within 750 ms of source publication. It is not saved in history and disappears on disconnect or selection change.",
@@ -4887,6 +4891,10 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.panels.notify.priority.high": "Alta",
     "core.ui.pipelines.panels.notify.priority.silent_hint":
       "Salva no histórico e pode direcionar transmissões cinematográficas, mas não aparece na lista normal de notificações.",
+    "core.ui.pipelines.panels.notify.stored_image_policy": "Imagem salva da notificação",
+    "core.ui.pipelines.panels.notify.stored_image_policy.legacy": "Maior confiança ao encerrar",
+    "core.ui.pipelines.panels.notify.stored_image_policy.latest_for_input": "Última imagem salva da entrada",
+    "core.ui.pipelines.panels.notify.stored_image_policy.hint": "Usa somente as imagens salvas com o nome da entrada. Sem elas, a notificação fica sem foto.",
     "core.ui.pipelines.panels.notify.realtime": "Atualizações em tempo real",
     "core.ui.pipelines.panels.notify.ephemeral_image": "Imagem ao vivo, sem salvar",
     "core.ui.pipelines.panels.notify.ephemeral_image_hint": "Opcional, apenas em tempo real. Envia a imagem somente ao detalhe da notificação selecionada, com expiração em até 750 ms da publicação na origem. Não fica no histórico e desaparece ao desconectar ou trocar a seleção.",

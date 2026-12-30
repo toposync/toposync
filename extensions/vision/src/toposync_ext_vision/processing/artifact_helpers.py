@@ -38,22 +38,25 @@ def read_frame_crop_bbox01(
     return normalize_bbox01(values)
 
 
-def read_frame_warp(packet: Packet, *, selected_artifact_name: str | None = None) -> dict[str, Any] | None:
+def read_frame_warp(
+    packet: Packet, *, selected_artifact_name: str | None = None, forward: bool = False
+) -> dict[str, Any] | None:
     warp = packet.payload.get("frame_warp")
     if not _payload_transform_targets_artifact(warp, selected_artifact_name=selected_artifact_name):
         return None
     if str(warp.get("kind", "")).strip().lower() != "perspective":
         return None
 
-    raw_inv = warp.get("homography_inv")
-    if not isinstance(raw_inv, list) or len(raw_inv) != 3:
+    key = "homography" if forward else "homography_inv"
+    raw = warp.get(key)
+    if not isinstance(raw, list) or len(raw) != 3:
         return None
-    inv: list[list[float]] = []
+    matrix: list[list[float]] = []
     try:
-        for row in raw_inv:
+        for row in raw:
             if not isinstance(row, list) or len(row) != 3:
                 return None
-            inv.append([float(row[0]), float(row[1]), float(row[2])])
+            matrix.append([float(row[0]), float(row[1]), float(row[2])])
     except Exception:
         return None
 
@@ -68,7 +71,7 @@ def read_frame_warp(packet: Packet, *, selected_artifact_name: str | None = None
         return None
 
     return {
-        "homography_inv": inv,
+        key: matrix,
         "source_frame_width": src_w,
         "source_frame_height": src_h,
         "dest_frame_width": dst_w,
@@ -152,6 +155,34 @@ def unwarp_bbox01(
         float(np.max(xs)),
         float(np.max(ys)),
     )
+
+
+def project_stream_bbox_to_crop(
+    bbox01: tuple[float, float, float, float],
+    crop_bbox01: tuple[float, float, float, float],
+) -> tuple[float, float, float, float] | None:
+    """Keep the projected edges unclipped so callers can measure lost area."""
+    x1, y1, x2, y2 = bbox01
+    left, top, right, bottom = crop_bbox01
+    width, height = right - left, bottom - top
+    if width <= 1e-12 or height <= 1e-12:
+        return None
+    return ((x1 - left) / width, (y1 - top) / height,
+            (x2 - left) / width, (y2 - top) / height)
+
+
+def project_stream_bbox_to_warp(
+    bbox01: tuple[float, float, float, float],
+    warp: dict[str, Any],
+) -> tuple[float, float, float, float] | None:
+    # The forward mapping reverses the roles of the two image planes.
+    return unwarp_bbox01(bbox01, {
+        "homography_inv": warp["homography"],
+        "source_frame_width": warp["dest_frame_width"],
+        "source_frame_height": warp["dest_frame_height"],
+        "dest_frame_width": warp["source_frame_width"],
+        "dest_frame_height": warp["source_frame_height"],
+    })
 
 
 def uncrop_keypoints_to_stream_space(

@@ -175,6 +175,24 @@ def test_snapshot_is_passive_bounded_private_and_expires():
     assert not store.sessions
 
 
+def test_deferred_release_counts_output_without_replacing_the_current_input():
+    store = PipelineInspectionStore(clock=Clock())
+    token = store.open("demo", "revision", {"detect": "vision.detect"})
+    observe(store, "received", packet(1))
+    observe(store, "received", packet(2))
+    observe(store, "waiting", packet(2), reason="pending")
+    observe(store, "completed", packet(2))
+    observe(store, "passed", packet(1), reason="released")
+    observe(store, "emitted", packet(1))
+    node = store.snapshot(token).nodes[0]
+    assert node.produced_count == 1 and node.received_count == 2
+    assert node.state == "waiting" and node.reason == "pending"
+    assert node.frame["sequence"] == 2
+    observe(store, "received", packet(1, generation=1))
+    observe(store, "emitted", packet(2))
+    assert store.snapshot(token).nodes[0].produced_count == 1
+
+
 def test_old_epoch_and_out_of_order_results_cannot_restore_layers():
     store = PipelineInspectionStore(clock=Clock())
     token = store.open(

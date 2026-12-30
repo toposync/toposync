@@ -446,6 +446,9 @@ class RegisteredOperator:
     side_effect_when: Callable[[dict[str, Any]], bool] | None = None
     validate_topology: TopologyValidator | None = None
     effective_output: OutputSelection | None = None
+    # Names still available on this output, but not necessarily on every update.
+    intermittent_artifacts: Callable[[dict[str, Any]], set[str]] | None = None
+    merge_defaults: bool = True
     # Return a recursive configuration patch; affected pipeline copies start disabled.
     duplicate_config: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
@@ -544,6 +547,8 @@ class OperatorRegistry:
         side_effect_when: Callable[[dict[str, Any]], bool] | None = None,
         validate_topology: TopologyValidator | None = None,
         effective_output: OutputSelection | None = None,
+        intermittent_artifacts: Callable[[dict[str, Any]], set[str]] | None = None,
+        merge_defaults: bool = True,
         duplicate_config: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> OperatorDefinition:
         normalized_operator_id = str(operator_id or "").strip()
@@ -660,6 +665,8 @@ class OperatorRegistry:
             side_effect_when=side_effect_when,
             validate_topology=validate_topology,
             effective_output=effective_output,
+            intermittent_artifacts=intermittent_artifacts,
+            merge_defaults=merge_defaults,
             duplicate_config=duplicate_config,
         )
         _check_metrics(self._items, {definition.id: registered})
@@ -693,7 +700,8 @@ class OperatorRegistry:
         registered = self._items.get(operator_id)
         if registered is None:
             raise OperatorConfigValidationError(f"Unknown operator: {operator_id}")
-        merged = dict(registered.definition.defaults)
+        # A profile-dependent schema must resolve its defaults after reading the chosen profile.
+        merged = dict(registered.definition.defaults) if registered.merge_defaults else {}
         merged.update(dict(raw_config or {}))
         return _validate_with_model(registered.config_model, merged)
 

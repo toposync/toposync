@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +20,32 @@ class MotionResult:
     fps: float
     bboxes01: tuple[tuple[float, float, float, float], ...] = ()
     bboxes_truncated: bool = False
+
+
+def verified_motion_geometry(packet: Any, name: str, width: int, height: int) -> bool:
+    """Ensure the gate's boxes refer to the exact pixels and capture being evaluated."""
+    motion = packet.payload.get("motion")
+    geometry = packet.artifacts[name].metadata.get("image_geometry")
+    evidence = packet.payload.get("capture_evidence")
+    timestamp = packet.payload.get("frame_ts")
+    ptz = packet.payload.get("pan_tilt_zoom_state")
+    return (
+        isinstance(motion, dict)
+        and isinstance(geometry, dict)
+        and isinstance(evidence, dict)
+        and bool(evidence.get("capture_instance"))
+        and type(evidence.get("generation")) is int
+        and type(evidence.get("sequence")) is int
+        and geometry.get("image_size") == [width, height]
+        and isinstance(timestamp, (float, int))
+        and math.isfinite(timestamp)
+        and motion.get("artifact_name") == name
+        and motion.get("image_geometry") == geometry
+        and motion.get("capture_evidence") == evidence
+        and geometry.get("capture_evidence") == evidence
+        and motion.get("frame_ts") == timestamp
+        and (not isinstance(ptz, dict) or not ptz or bool(ptz.get("geometry_safe")))
+    )
 
 
 class MotionDetector:

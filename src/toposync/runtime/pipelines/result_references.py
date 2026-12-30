@@ -74,7 +74,8 @@ def _validate_contract(graph: dict, node_id: str, output: ResultOutput, registry
         incoming.setdefault(edge.target_node_id, []).append(edge)
     guarantees = {}
     for node in compiled.nodes:
-        definition = registry.get(node.operator_id).definition
+        registered = registry.get(node.operator_id)
+        definition = registered.definition
         paths = incoming.get(node.node_id, [])
         primary = [edge for edge in paths if edge.target_port == "in"]
         paths = primary or paths
@@ -82,6 +83,9 @@ def _validate_contract(graph: dict, node_id: str, output: ResultOutput, registry
         artifacts = [guarantees[(edge.source_node_id, edge.source_port)][1] for edge in paths]
         common_payload = set.intersection(*payload) if payload else set()
         common_artifacts = set.intersection(*artifacts) if artifacts else set()
+        intermittent = set().union(*(
+            guarantees[(edge.source_node_id, edge.source_port)][2] for edge in paths
+        ))
         for port in definition.outputs:
             keys = set(common_payload) if port.preserves_input_contract else set()
             names = set(common_artifacts) if port.preserves_input_contract else set()
@@ -102,11 +106,15 @@ def _validate_contract(graph: dict, node_id: str, output: ResultOutput, registry
                 produced.remove(MAIN_ARTIFACT_NAME)
                 produced.add(artifact_name)
             names.update(produced)
-            guarantees[(node.node_id, port.name)] = (keys, names)
+            optional = (intermittent & names) - produced if port.preserves_input_contract else set()
+            if registered.intermittent_artifacts is not None:
+                optional.update(registered.intermittent_artifacts(dict(node.normalized_config)))
+            guarantees[(node.node_id, port.name)] = (keys, names, optional & names)
     actual = guarantees.get((node_id, output.port))
     if (
         actual is None
         or not set(output.contract.payload_keys) <= actual[0]
+        or set(output.contract.artifacts) & actual[2]
         or not set([*output.contract.artifacts, *output.contract.optional_artifacts]) <= actual[1]
     ):
         raise ValueError(f"Result {output.key} contract is not guaranteed by its output")

@@ -565,6 +565,22 @@ class PipelineInspectionStore:
                 previous = session.last_frames.get(frame_key)
                 if previous and previous[:2] == capture:
                     if reference["sequence"] < previous[2]:
+                        # Delayed transforms may emit or discard a previous input after the
+                        # next one has arrived. Count it without restoring old pixels or age.
+                        latest = session.nodes[node]
+                        if state in {"emitted", "filtered"} and latest.producer_epoch == producer_epoch:
+                            field = "produced_count" if state == "emitted" else "filtered_count"
+                            updated = latest.model_copy(update={
+                                field: getattr(latest, field) + 1, "sequence": session.sequence + 1,
+                            })
+                            size = len(updated.model_dump_json().encode())
+                            total = session.state_bytes - session.node_sizes[node] + size
+                            if total <= self.maximum_bytes:
+                                session.sequence += 1
+                                session.state_bytes = total
+                                session.node_sizes[node] = size
+                                session.nodes[node] = updated
+                                session.changed.set()
                         continue
                     if reference["sequence"] == previous[2]:
                         if previous[3] <= now:
@@ -744,8 +760,10 @@ class PipelineInspectionStore:
                     if visual.subject_id and visual.subject_id not in subjects and visual.raster is None]
                 session.dropped += max(0, len(drawings) - 32)
                 values["visuals"] = drawings[:32]
-            if state == "completed" and same_producer and previous.frame == reference and previous.state == "filtered":
-                values["state"] = "filtered"
+            if state == "completed" and same_producer and previous.frame == reference and (
+                previous.state == "filtered" or previous.state == "waiting" and previous.reason
+            ):
+                values["state"] = previous.state
             values.update(
                 received_count=(previous.received_count if same_producer else 0)
                 + (state == "received"),

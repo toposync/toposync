@@ -3,7 +3,7 @@ import type { ToposyncHost } from "@toposync/plugin-api";
 import { Gallery, NotificationIdentity, supportsRecognition } from "./Gallery";
 import { CategoryHistoryFilter, categoryHistoryEndpoint, DetectedCategorySummary, detectedCategoryCounts, HistoryFilter, historyEndpoint, HistorySelectionSummary } from "./HistoryFilter";
 import { ModelSetup } from "./ModelSetup";
-import { translations, visualStateTranslations } from "./translations";
+import { bestFrameTranslations, translations, visualStateTranslations } from "./translations";
 import { manualResultTranslations } from "./ManualAssociationResult";
 import { Association, AssociationSummary, associationTranslations } from "./Association";
 import { RecognitionPolicyPanel, RecognitionPolicySummary } from "./RecognitionPolicy";
@@ -14,6 +14,7 @@ export function activate(host: ToposyncHost): void {
   registerVisionPanels(host);
   host.i18n.registerTranslations(translations);
   host.i18n.registerTranslations(visualStateTranslations);
+  host.i18n.registerTranslations(bestFrameTranslations);
   host.i18n.registerTranslations(associationTranslations);
   host.i18n.registerTranslations(manualResultTranslations);
   host.registerPipelineOperatorPanel({ id: "vision.visual_state.panel", operatorId: "vision.visual_state",

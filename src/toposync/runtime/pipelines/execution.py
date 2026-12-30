@@ -494,6 +494,8 @@ class TransformOperatorRuntime(BaseOperatorRuntime):
     input_port: str = "in"
     output_port: str = "out"
     read_timeout_s: float = 0.2
+    # A delayed transform can release a different input, including during idle reads.
+    inspect_output_packets: bool = False
 
     async def process_packet(self, packet: Packet, context: NodeExecutionContext) -> list[Packet]:
         return [packet]
@@ -507,6 +509,8 @@ class TransformOperatorRuntime(BaseOperatorRuntime):
             if packet is None:
                 try:
                     for out_packet in await self.on_idle(context):
+                        if self.inspect_output_packets:
+                            context.inspect("passed", out_packet, reason="released")
                         await context.emit(out_packet, port=self.output_port)
                 except asyncio.CancelledError:
                     raise
@@ -532,9 +536,11 @@ class TransformOperatorRuntime(BaseOperatorRuntime):
                 context.metrics.record_completion()
                 context.inspect("completed", packet, processing_ms=latency_ms,
                                 reason="reason_uninstrumented" if not out_packets and context.inspection_filter_reason is None else None)
-                if out_packets:
+                if out_packets and not self.inspect_output_packets:
                     context.inspect("passed", packet)
                 for out_packet in out_packets:
+                    if self.inspect_output_packets:
+                        context.inspect("passed", out_packet, reason="released")
                     await context.emit(out_packet, port=self.output_port)
             except asyncio.CancelledError:
                 context.inspect("closed", packet, reason="execution_stopped")

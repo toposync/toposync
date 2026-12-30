@@ -30,6 +30,7 @@ _REFERENCE_EXECUTE = {
 }
 
 _SKIP_OPERATOR_IDS: set[str] = {
+    "vision.best_frame",
     "camera.area_restriction",
     "camera.camera_mapping",
     "camera.motion_bgsub_adaptive",
@@ -136,7 +137,9 @@ def prepare_preview_pipeline(*, pipeline: Pipeline, registry: OperatorRegistry,
                 code="invalid_preview_operator",
             )
 
-        if operator_id in _UNSUPPORTED_OPERATOR_IDS:
+        if operator_id in _UNSUPPORTED_OPERATOR_IDS or (
+            operator_id == "vision.best_frame" and node.config.get("strategy", "visual") != "visual"
+        ):
             unsupported.append((node.id, operator_id))
             continue
 

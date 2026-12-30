@@ -38,6 +38,18 @@ Um primeiro fluxo útil pode ser:
 
 Não comece com muitos ramos, muitas câmeras ou modelos customizados. Valide um resultado simples primeiro.
 
+## Escolha quais quadros usar {/* #best-frame */}
+
+Adicione **Melhor quadro** na etapa em que deseja fazer a escolha. Você pode usar o operador duas vezes no mesmo fluxo.
+
+**Para limitar os quadros enviados ao detector**, coloque **Melhor quadro** depois da detecção de movimento e antes da detecção de objetos. Escolha `visual`. Por exemplo, se a câmera entrega 10 quadros por segundo, o seletor pode comparar várias imagens para enviar uma por segundo. Deixe o intervalo de inferência do detector em zero para que ele possa analisar a imagem escolhida. Se o editor avisar que chegam poucos quadros ao seletor, confira a frequência da câmera e os limites das etapas anteriores.
+
+**Para guardar uma foto de cada pessoa**, use a detecção de objetos no modo `annotate` e depois o rastreamento individual. Conecte um ramo separado do rastreador a **Melhor quadro** (`passage`), armazenamento de imagens e notificação. Escolha o mesmo nome de imagem nas três etapas e use `latest_for_input` na notificação. O ramo salva a primeira foto válida e a atualiza quando a nota melhora pela margem configurada. Duas pessoas na mesma cena podem ter suas melhores fotos em momentos diferentes.
+
+Se a prioridade for a nitidez da foto, teste primeiro apenas o ramo de evidência. Um quadro descartado antes da detecção fica indisponível para as etapas seguintes. Para escolher uma cena com algum objeto detectado, use `detections` depois da detecção. Essa opção compara cenas inteiras sem acompanhar cada pessoa ao longo do tempo.
+
+[Veja exemplos de configuração e como resolver avisos](../developers/pipelines-v2.mdx#best-frame)
+
 ## Use áreas para reduzir ruído {/* #use-areas-to-reduce-noise */}
 
 Áreas são uma das melhores formas de tornar fluxos úteis.

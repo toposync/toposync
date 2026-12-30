@@ -304,6 +304,8 @@ export type PipelinePanelMetric = {
 };
 
 export type PipelineOperatorPanel = {
+  /** The custom panel edits all fields. Keep raw JSON available without repeating scalar controls. */
+  hideScalarFields?: boolean;
   /** Optional shortcuts beside numeric fields in the generic advanced editor. */
   fieldMetrics?: Record<string, string>;
   id: string;

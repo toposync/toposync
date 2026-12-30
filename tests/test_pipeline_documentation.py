@@ -39,9 +39,17 @@ def test_published_graph_compiles_with_builtin_operators(folder: Path, guide: st
     example = Path(__file__).with_name("fixtures") / "pipeline_documentation.json"
     assert graph == json.loads(example.read_text(encoding="utf-8"))
     if guide == "pipelines-v2":
-        node, edge, queue = fragments
+        node, edge, queue, visual, passage = fragments
         PipelineGraphV2Node.model_validate(node)
         PipelineGraphV2Edge.model_validate(edge)
         GraphV2QueuePolicy.model_validate(queue["queue"])
+        from toposync_ext_vision.pipelines.operators import register_vision_pipeline_operators
+
+        register_vision_pipeline_operators(registry)
+        for config, strategy, policy in (
+            (visual, "visual", "window"), (passage, "passage", "improvement")
+        ):
+            normalized = registry.normalize_config("vision.best_frame", config)
+            assert (normalized["strategy"], normalized["policy"]) == (strategy, policy)
     else:
         assert not fragments

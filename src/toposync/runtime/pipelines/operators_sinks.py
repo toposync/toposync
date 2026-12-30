@@ -868,6 +868,10 @@ class NotifyConfig(BaseModel):
     )
     update_interval_seconds: float = Field(default=1.0, ge=0.0, le=60.0)
     input_artifact_name: str = ""
+    stored_image_policy: Literal["legacy", "latest_for_input"] = Field(
+        default="legacy",
+        description="Use the latest stored image of the configured input only, or use legacy confidence on close.",
+    )
     dedupe_key_template: str = "{{subject.id}}"
     localized_text_path: str | None = Field(default=None, min_length=1, max_length=256,
         pattern=r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$",
@@ -1434,6 +1438,12 @@ class NotifyRuntime(SinkRuntime):
                     next_list.append(entry)
                     changed = True
                 if len(next_list) > 64:
+                    if (
+                        self._config.stored_image_policy == "latest_for_input"
+                        and key == normalize_artifact_name(self._config.input_artifact_name)
+                    ):
+                        # Delayed saves cannot evict newer evidence. Stable ties keep arrival order.
+                        next_list.sort(key=_stored_image_timestamp)
                     next_list = next_list[-64:]
                 state.stored_images[key] = next_list
 
@@ -1476,21 +1486,11 @@ class NotifyRuntime(SinkRuntime):
             description=_render_template(packet, self._config.description),
         )
 
-        image_path: str | None = None
-        input_artifact_name = normalize_artifact_name(self._config.input_artifact_name)
-        if state.stored_images:
-            if lifecycle == Lifecycle.CLOSE:
-                image_path = _select_best_confidence_stored_image(
-                    state.stored_images,
-                    preferred_key=input_artifact_name,
-                )
-            elif bool(self._config.realtime):
-                image_path = _select_latest_stored_image(
-                    state.stored_images,
-                    preferred_key=input_artifact_name,
-                )
-        if not image_path and not control:
-            image_path = await self._select_thumbnail_path(packet, context)
+        image_path = self._select_stored_image(state, lifecycle)
+        if not image_path and not control and self._config.stored_image_policy == "legacy":
+            _, image_path = resolve_image_artifact_for_reference(
+                packet, input_artifact_name=self._config.input_artifact_name
+            )
         data = _select_notification_data(packet)
         if visit and isinstance(activity, dict):
             data["entity_activity"] = _sanitize_for_json({
@@ -1678,13 +1678,7 @@ class NotifyRuntime(SinkRuntime):
                     type=self._config.notification_type,
                     title=state.last_title or "Pipeline event",
                     description=state.last_description or "",
-                    image_path=(
-                        _select_best_confidence_stored_image(
-                            state.stored_images,
-                            preferred_key=normalize_artifact_name(self._config.input_artifact_name),
-                        )
-                        or state.last_image_path
-                    ),
+                    image_path=self._select_stored_image(state, Lifecycle.CLOSE) or state.last_image_path,
                     payload={
                         **state.last_projection,
                         "source": "pipelines",
@@ -1778,12 +1772,17 @@ class NotifyRuntime(SinkRuntime):
         digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
         return f"{logical_dedupe_key[:450]}:instance:{digest}"
 
-    async def _select_thumbnail_path(self, packet: Packet, context) -> str | None:
-        _artifact_name, rel = resolve_image_artifact_for_reference(
-            packet,
-            input_artifact_name=self._config.input_artifact_name,
-        )
-        return rel
+    def _select_stored_image(self, state: _NotifyState, lifecycle: Lifecycle) -> str | None:
+        key = normalize_artifact_name(self._config.input_artifact_name)
+        if self._config.stored_image_policy == "latest_for_input":
+            # The legacy preference only breaks ties. Here other inputs must never compete.
+            entries = state.stored_images.get(key, [])
+            return _select_latest_stored_image({key: entries}, preferred_key=key) or state.last_image_path
+        if lifecycle == Lifecycle.CLOSE:
+            return _select_best_confidence_stored_image(state.stored_images, preferred_key=key)
+        if self._config.realtime:
+            return _select_latest_stored_image(state.stored_images, preferred_key=key)
+        return None
 
 
 def _signature_payload(payload: dict[str, Any]) -> str:
@@ -1807,6 +1806,13 @@ def _iter_stored_image_entries(stored_images: dict[str, Any]) -> list[tuple[str,
     return out
 
 
+def _stored_image_timestamp(entry: dict[str, Any]) -> int:
+    try:
+        return int(entry.get("stored_ts_ms") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _select_latest_stored_image(
     stored_images: dict[str, Any], *, preferred_key: str = MAIN_ARTIFACT_NAME
 ) -> str | None:
@@ -1820,10 +1826,7 @@ def _select_latest_stored_image(
         rel = str(entry.get("rel_path") or "").strip()
         if not rel:
             continue
-        try:
-            ts = int(entry.get("stored_ts_ms") or 0)
-        except Exception:
-            ts = 0
+        ts = _stored_image_timestamp(entry)
         idx += 1
         key_rank = _stored_entry_key_rank(normalized_preferred, image_key)
         if (
@@ -1857,10 +1860,7 @@ def _select_best_confidence_stored_image(
         conf = _as_finite_float(entry.get("confidence"))
         if conf is None or conf < 0.0:
             continue
-        try:
-            ts = int(entry.get("stored_ts_ms") or 0)
-        except Exception:
-            ts = 0
+        ts = _stored_image_timestamp(entry)
         idx += 1
         key_rank = _stored_entry_key_rank(normalized_preferred, image_key)
 

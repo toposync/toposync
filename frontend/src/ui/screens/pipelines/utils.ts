@@ -313,8 +313,14 @@ export function localizePipelineAlert(alert: PipelineAlert, t: TranslationFuncti
   if (!code) return alert;
 
   const params = localizedAlertParams(alert, t);
-  const message = t(`core.ui.pipelines.alerts.${code}.message`, params, "");
-  const suggestion = t(`core.ui.pipelines.alerts.${code}.suggestion`, params, "");
+  const prefix = `core.ui.pipelines.alerts.${code}`;
+  const reason = alertDetailString(alertDetails(alert), "reason");
+  const translated = (part: "message" | "suggestion") => {
+    const fallback = t(`${prefix}.${part}`, params, "");
+    return /^[a-z_]+$/.test(reason) ? t(`${prefix}.${reason}.${part}`, params, fallback) : fallback;
+  };
+  const message = translated("message");
+  const suggestion = translated("suggestion");
 
   return {
     ...alert,

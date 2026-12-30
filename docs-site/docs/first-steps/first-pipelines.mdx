@@ -38,6 +38,18 @@ A useful first flow can be:
 
 Do not start with many branches, many cameras, or custom models. Validate one simple result first.
 
+## Choose which frames to use {/* #best-frame */}
+
+Add **Best frame** where you want to make a choice. You can use it twice in the same flow.
+
+**To limit the frames sent to the detector**, place **Best frame** after motion detection and before object detection. Choose `visual`. For example, a camera delivering 10 frames per second can give the selector several images to compare for an output of one frame per second. Set the detector's inference interval to zero so it can process the chosen image. If the editor warns that too few frames reach the selector, check the camera rate and any earlier frame rate limit.
+
+**To keep a photo of each person**, use object detection in `annotate` mode followed by individual object tracking. Connect a separate branch from the tracker to **Best frame** (`passage`), image storage and notification. Select the same image name in all three steps and choose `latest_for_input` for the notification. The branch saves the first eligible photo and updates it when the score improves by the configured margin. Two people in the same scene can have different winning photos.
+
+Try the photo branch alone first if a clear picture matters most. A frame skipped before detection is unavailable later. For a scene with any detected object, use `detections` after detection. That choice compares whole scenes without following each person over time.
+
+[See configuration examples and troubleshooting](../developers/pipelines-v2.mdx#best-frame)
+
 ## Use areas to reduce noise {/* #use-areas-to-reduce-noise */}
 
 Areas are one of the best ways to make flows useful.

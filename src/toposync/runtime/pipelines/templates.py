@@ -18,6 +18,7 @@ _VIDEO_OPERATORS = {
     "core.demo_frame_sequence_source",
     "core.fps_reducer",
     "stream.publish_video",
+    "vision.best_frame",
     "vision.detect",
     "vision.segment_instances",
     "vision.track",

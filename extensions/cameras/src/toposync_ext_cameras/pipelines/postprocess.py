@@ -46,6 +46,7 @@ from toposync.runtime.services import ServiceRegistry
 from toposync.runtime.pipelines.inspection import inspect_packet_visuals
 from .inspection import mapping_visual, zone_visual
 from ..processing.composition_revision import calibration_revision
+from ..processing.motion import verified_motion_geometry
 
 from ..processing.mapping import (
     _point_in_convex_polygon,
@@ -1513,22 +1514,7 @@ class ImageCropRuntime(TransformOperatorRuntime):
         timestamp = packet.payload.get("frame_ts")
         ptz = packet.payload.get("pan_tilt_zoom_state")
         ptz = ptz if isinstance(ptz, dict) else {}
-        if (
-            not isinstance(geometry, dict)
-            or not isinstance(evidence, dict)
-            or not evidence.get("capture_instance")
-            or type(evidence.get("generation")) is not int
-            or type(evidence.get("sequence")) is not int
-            or geometry.get("image_size") != [width, height]
-            or not isinstance(timestamp, (float, int))
-            or not math.isfinite(timestamp)
-            or motion.get("artifact_name") != name
-            or motion.get("image_geometry") != geometry
-            or motion.get("capture_evidence") != evidence
-            or geometry.get("capture_evidence") != evidence
-            or motion.get("frame_ts") != timestamp
-            or (ptz and not ptz.get("geometry_safe", False))
-        ):
+        if not verified_motion_geometry(packet, name, width, height):
             self._motion_regions.pop(packet.stream_id, None)
             return full, "unverified_motion"
         provenance = (

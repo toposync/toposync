@@ -2,17 +2,28 @@ from __future__ import annotations
 
 import re
 from collections import deque
+from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..config_store import PipelineValidationError
-from .compiler import CompiledPipeline
+from .compiler import CompiledEdge, CompiledNode, CompiledPipeline
 from .flow_analysis import PipelineAlert, analyze_pipeline_flow
 from .images import MAIN_ARTIFACT_NAME, normalize_artifact_name
-from .operator_registry import OperatorRegistry
+from .operator_registry import OperatorDefinition, OperatorRegistry
 from .runtime import DropPolicy
 
 
 CancelCheck = Callable[[], None]
+
+
+@dataclass(frozen=True, slots=True)
+class DiagnosticPathNode:
+    """Internal, read-only input to graph-aware extension diagnostics."""
+
+    node: CompiledNode
+    definition: OperatorDefinition
+    inputs: tuple[CompiledEdge, ...]
 
 
 class PipelineActivationError(PipelineValidationError):
@@ -106,23 +117,14 @@ def analyze_compiled_pipeline(
     def _upstream_nodes(start_node_id: str) -> list[str]:
         return _walk(start_node_id, incoming, lambda edge: edge.source_node_id)
 
-    def _diagnostic_upstream_nodes(start_node_id: str) -> list[str]:
-        seen: set[str] = set()
-        q: deque[str] = deque([start_node_id])
-        out: list[str] = []
-        while q:
-            _check_cancelled(cancel_check)
-            current = q.popleft()
-            current_edges = incoming.get(current, [])
-            primary_edges = [edge for edge in current_edges if edge.target_port == "in"]
-            for edge in primary_edges or current_edges:
-                upstream_id = str(edge.source_node_id)
-                if upstream_id in seen:
-                    continue
-                seen.add(upstream_id)
-                out.append(upstream_id)
-                q.append(upstream_id)
-        return out
+    # A transform forwards its canonical input. A join without one depends
+    # on every branch. Use the same edges in both directions and for contracts.
+    primary_incoming: dict[str, list[CompiledEdge]] = {}
+    primary_outgoing: dict[str, list[CompiledEdge]] = {}
+    for target, inputs in incoming.items():
+        primary_incoming[target] = [edge for edge in inputs if edge.target_port == "in"] or inputs
+        for edge in primary_incoming[target]:
+            primary_outgoing.setdefault(edge.source_node_id, []).append(edge)
 
     def _downstream_nodes(start_node_id: str) -> list[str]:
         return _walk(start_node_id, outgoing, lambda edge: edge.target_node_id)
@@ -190,7 +192,7 @@ def analyze_compiled_pipeline(
     def _diagnostic_node_context(node_id: str) -> dict[str, Any]:
         node = nodes_by_id.get(node_id)
         upstream_nodes: list[dict[str, Any]] = []
-        for upstream_id in _diagnostic_upstream_nodes(node_id):
+        for upstream_id in _walk(node_id, primary_incoming, lambda edge: edge.source_node_id):
             _check_cancelled(cancel_check)
             upstream = nodes_by_id.get(upstream_id)
             if upstream is None:
@@ -203,6 +205,22 @@ def analyze_compiled_pipeline(
                     "normalized_config": upstream_cfg if isinstance(upstream_cfg, dict) else {},
                 }
             )
+
+        def primary_path() -> Iterator[DiagnosticPathNode]:
+            # Only materialize descendants when requested. Never enumerate paths
+            # through a diamond or expose the graph as a serialized alert field.
+            members = {node_id, *(item["node_id"] for item in upstream_nodes)}
+            members.update(_walk(node_id, primary_outgoing, lambda edge: edge.target_node_id))
+            for identifier in pipeline.topological_order:
+                _check_cancelled(cancel_check)
+                if identifier in members:
+                    step = nodes_by_id[identifier]
+                    registered = registry.get(step.operator_id)
+                    if registered is not None:
+                        yield DiagnosticPathNode(
+                            step, registered.definition, tuple(primary_incoming.get(identifier, ()))
+                        )
+
         incoming_edges = [
             {
                 "uid": edge.uid,
@@ -217,6 +235,7 @@ def analyze_compiled_pipeline(
             "operator_id": str(node.operator_id) if node is not None else "",
             "pipeline_name": pipeline.name,
             "upstream_nodes": upstream_nodes,
+            "primary_path": primary_path,
             "incoming_edges": incoming_edges,
         }
 
@@ -227,6 +246,7 @@ def analyze_compiled_pipeline(
         "operator_id",
         "pipeline_name",
         "upstream_nodes",
+        "primary_path",
         "incoming_edges",
     )
     missing_context_value = object()
@@ -270,24 +290,25 @@ def analyze_compiled_pipeline(
 
     # Operator contracts (lightweight requires/produces) for UX guidance.
     guaranteed_payload_keys_by_output: dict[tuple[str, str], set[str]] = {}
-    guaranteed_artifacts_by_output: dict[tuple[str, str], set[str]] = {}
+    available_artifacts_by_output: dict[tuple[str, str], set[str]] = {}
+    intermittent_by_output: dict[tuple[str, str], set[str]] = {}
     for node_id in pipeline.topological_order:
         _check_cancelled(cancel_check)
         node = nodes_by_id.get(node_id)
         if node is None:
             continue
-        incoming_edges = incoming.get(node_id, [])
-        primary_input_edges = [edge for edge in incoming_edges if edge.target_port == "in"]
-        contract_input_edges = primary_input_edges or incoming_edges
+        contract_input_edges = primary_incoming.get(node_id, [])
         upstream_payload_paths: list[set[str]] = []
         upstream_artifact_paths: list[set[str]] = []
+        intermittent: set[str] = set()
         for edge in contract_input_edges:
             _check_cancelled(cancel_check)
             source_output = (str(edge.source_node_id), str(edge.source_port))
             upstream_payload_paths.append(
                 guaranteed_payload_keys_by_output.get(source_output, set())
             )
-            upstream_artifact_paths.append(guaranteed_artifacts_by_output.get(source_output, set()))
+            upstream_artifact_paths.append(available_artifacts_by_output.get(source_output, set()))
+            intermittent.update(intermittent_by_output.get(source_output, set()))
 
         # The canonical `in` port carries the packet forwarded by transform-like
         # operators; auxiliary ports must not erase its guarantees. Operators
@@ -334,9 +355,12 @@ def analyze_compiled_pipeline(
                 required_artifacts.remove(MAIN_ARTIFACT_NAME)
                 required_artifacts.add(input_artifact_name)
 
-            missing_artifacts = [
-                name for name in required_artifacts if name not in upstream_artifacts
-            ]
+            # A pass-through transform can also produce an intermittent image.
+            # Its input must exist on the path, but need not exist on every packet.
+            optional_outputs = (registered.intermittent_artifacts(cfg)
+                                if registered.intermittent_artifacts else set())
+            usable = upstream_artifacts if optional_outputs else upstream_artifacts - intermittent
+            missing_artifacts = sorted(required_artifacts - usable)
             if missing_artifacts:
                 alerts.append(
                     PipelineAlert(
@@ -385,7 +409,11 @@ def analyze_compiled_pipeline(
                 output_payload_keys.update(produced_payload_keys)
                 output_artifacts.update(produced_artifacts)
                 guaranteed_payload_keys_by_output[output_key] = output_payload_keys
-                guaranteed_artifacts_by_output[output_key] = output_artifacts
+                available_artifacts_by_output[output_key] = output_artifacts
+                inherited = intermittent if output_port.preserves_input_contract else set()
+                intermittent_by_output[output_key] = (
+                    (inherited - produced_artifacts) | optional_outputs
+                ) & output_artifacts
 
     # Tracking defaults: too-aggressive closing and unthrottled update emission cause flicker under drops.
     for tracking_node_id in _node_ids_by_operator("vision.track"):
@@ -551,6 +579,7 @@ def analyze_compiled_pipeline(
         "camera.stabilize",
         "camera.undistort",
         "stream.publish_video",
+        "vision.best_frame",
         "vision.classify",
         "vision.crop_objects",
         "vision.detect",
@@ -608,7 +637,7 @@ def analyze_compiled_pipeline(
         for edge in store_input_edges:
             _check_cancelled(cancel_check)
             produced_paths.append(
-                guaranteed_artifacts_by_output.get(
+                available_artifacts_by_output.get(
                     (str(edge.source_node_id), str(edge.source_port)),
                     set(),
                 )

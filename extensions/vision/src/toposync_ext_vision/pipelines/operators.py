@@ -23,6 +23,7 @@ from ..processing.tasks import (
 from ..processing.tasks.gestures import VisionGestureRecognizeConfig, VisionGestureRecognizeRuntime
 from ..registry import ModelRegistry, build_default_model_registry
 from .schemas import (
+    BestFrameConfig,
     VisionClassifyImageConfig,
     VisionCropObjectsConfig,
     VisionDetectConfig,
@@ -349,6 +350,57 @@ def register_vision_pipeline_operators(registry: OperatorRegistry) -> None:
 
     register_association_operator(registry)
     register_observation_detail_operator(registry)
+    if registry.get("vision.best_frame") is None:
+        from ..processing.tasks.best_frame import BestFrameRuntime
+        from .best_frame_diagnostics import best_frame_diagnostics
+
+        registry.register_operator(
+            operator_id="vision.best_frame",
+            description=(
+                "Select original frames for detection, compare annotated scenes, or keep "
+                "improving images of each tracked event without dropping lifecycle updates."
+            ),
+            ui={"pipeline_group": "vision", "pipeline_level": "basic", "pipeline_order": 65,
+                "aliases": ["Best frame", "Melhor quadro", "Frame quality", "Nitidez"]},
+            config_model=BestFrameConfig,
+            merge_defaults=False,
+            inputs=[{"name": "in", "required": True}],
+            outputs=[{"name": "out"}],
+            capabilities=["vision", "artifact", "versioned_remote_config"],
+            requires_artifacts=[MAIN_ARTIFACT_NAME],
+            produces_payload_keys=["best_frame"],
+            intermittent_artifacts=lambda config: (
+                {config["input_artifact_name"]} if config["policy"] == "improvement" else set()
+            ),
+            expression_hints=[
+                payload_path_hint("payload.best_frame.selected", value_type="boolean",
+                                  description="The configured image was selected on this packet."),
+                payload_path_hint("payload.best_frame.quality", value_type="number",
+                                  description="Image quality from zero to one when measurable."),
+            ],
+            telemetry_metrics=[
+                {"id": f"best_frame.{key}", "label": label, "labels": {"pt-BR": translated},
+                 "unit": unit, "maximum": maximum}
+                for key, label, translated, unit, maximum in (
+                    ("quality", "Candidate quality", "Qualidade recebida", "", 1),
+                    ("selected_quality", "Selected quality", "Qualidade selecionada", "", 1),
+                    ("selected", "Image selected", "Imagem selecionada", "", 1),
+                    ("candidates", "Candidates", "Candidatos", "", 120),
+                    ("wait_ms", "Selection wait", "Espera pela seleção", "ms", 10000),
+                    ("evaluation_ms", "Evaluation time", "Tempo de avaliação", "ms", 1000),
+                    ("age_ms", "Image age", "Idade da imagem", "ms", 10000),
+                )
+            ],
+            state_kind="stateful_per_stream",
+            share_strategy="never",
+            execution_mode="thread_pool",
+            max_concurrency=1,
+            ordering="strict",
+            pressure_behavior="block",
+            owner="com.toposync.vision",
+            diagnostics_factory=best_frame_diagnostics,
+            runtime_factory=lambda config, _deps: BestFrameRuntime(config),
+        )
     if registry.get("vision.gesture_recognize") is None:
         registry.register_operator(
             operator_id="vision.gesture_recognize",
@@ -550,6 +602,9 @@ def register_vision_pipeline_operators(registry: OperatorRegistry) -> None:
                 "configured artifact without merging independent object streams."
             ),
             config_model=VisionCropObjectsConfig,
+            intermittent_artifacts=lambda config: (
+                {config["output_artifact_name"]} if config["missing_policy"] == "pass_through" else set()
+            ),
             inputs=[{"name": "in", "required": True}],
             outputs=[{"name": "out"}],
             capabilities=["vision", "artifact", "crop"],

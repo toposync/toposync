@@ -139,14 +139,15 @@ export function InteractiveStepCard({
     })
     .filter(([key]) => {
       if (step.operatorId === "core.notify") {
-        return !["title", "description", "priority", "realtime", "update_interval_seconds", "notification_type", "dedupe_key_template", "dedupe_by_occurrence"].includes(key);
+        return !["title", "description", "priority", "realtime", "update_interval_seconds", "notification_type",
+          "dedupe_key_template", "dedupe_by_occurrence", "stored_image_policy", "input_artifact_name"].includes(key);
       }
       return true;
     });
 
   const panel = operatorPanels[step.operatorId];
   const hasOperatorPanel = panel && panel.placement !== "after";
-  const shouldShowScalarGrid = scalarEntries.length > 0 && ((!hasOperatorPanel && !corePanelsWithCustomFields.has(step.operatorId)) || step.showAdvanced);
+  const shouldShowScalarGrid = !panel?.hideScalarFields && scalarEntries.length > 0 && ((!hasOperatorPanel && !corePanelsWithCustomFields.has(step.operatorId)) || step.showAdvanced);
   const shouldShowConfigJson = step.showAdvanced || !!configObjectError;
   const issueSeverity = highestAlertSeverity(stepAlerts);
 

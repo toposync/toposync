@@ -9,6 +9,61 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 VisionDetectEmitMode = Literal["annotate", "events", "filter"]
 VisionTrackWorldAnchorMode = Literal["auto", "always", "never"]
 
+_VISUAL_WEIGHTS = {"sharpness": 0.50, "exposure": 0.20, "stability": 0.30}
+_OBJECT_WEIGHTS = {
+    "sharpness": 0.35, "exposure": 0.15, "confidence": 0.15, "size": 0.20, "visibility": 0.15,
+}
+
+
+class BestFrameConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    strategy: Literal["visual", "detections", "passage"] = "visual"
+    policy: Literal["window", "improvement", "score_only"] | None = None
+    input_artifact_name: str = Field(default="main", max_length=128)
+    region: Literal["auto", "full"] = "auto"
+    target_fps: float | None = Field(default=None, ge=0.5, le=60)
+    maximum_age_ms: int | None = Field(default=None, ge=50, le=10_000)
+    emit_first: bool | None = None
+    minimum_improvement: float | None = Field(default=None, ge=0, le=1)
+    weights: dict[str, float] | None = None
+
+    @model_validator(mode="after")
+    def _resolve_profile(self) -> BestFrameConfig:
+        self.input_artifact_name = self.input_artifact_name.strip() or "main"
+        visual = self.strategy == "visual"
+        default_policy = "improvement" if self.strategy == "passage" else "window"
+        if self.policy is None:
+            self.policy = default_policy
+        if self.policy not in (default_policy, "score_only"):
+            raise ValueError(f"{self.strategy} requires {default_policy} or score_only")
+        if not visual and self.region != "auto":
+            raise ValueError("Object quality requires the object's bounding box")
+        if self.policy == "window":
+            self.target_fps = self.target_fps if self.target_fps is not None else 1.0
+            self.maximum_age_ms = self.maximum_age_ms or 1500
+            if self.emit_first is None:
+                self.emit_first = visual
+        elif any(v is not None for v in (self.target_fps, self.maximum_age_ms, self.emit_first)):
+            raise ValueError("Only window selection accepts timing settings")
+        if self.policy == "improvement":
+            if self.minimum_improvement is None:
+                self.minimum_improvement = 0.05
+        elif self.minimum_improvement is not None:
+            raise ValueError("Only improvement selection accepts minimum_improvement")
+
+        defaults = _VISUAL_WEIGHTS if visual else _OBJECT_WEIGHTS
+        weights = defaults if self.weights is None else self.weights
+        if weights.keys() - defaults.keys() or any(w < 0 for w in weights.values()):
+            raise ValueError("Use non-negative weights supported by the selected strategy")
+        total = sum(weights.values())
+        if not math.isfinite(total) or total <= 0:
+            raise ValueError("Quality weights must have a finite, positive sum")
+        # Explicit configurations can select one metric. Never silently add the remaining ones.
+        scale = 1.0 if math.isclose(total, 1.0, rel_tol=1e-14) else total
+        self.weights = {name: weights.get(name, 0.0) / scale for name in defaults}
+        return self
+
 
 class VisionSyntheticDetectionConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")

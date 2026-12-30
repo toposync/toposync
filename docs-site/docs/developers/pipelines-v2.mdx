@@ -166,6 +166,59 @@ camera.source
 The queue before `vision.detect` limits pending frames. Backpressure settings
 describe intent and do not guarantee a lower capture rate.
 
+## Best frame selection {/* #best-frame */}
+
+Use `vision.best_frame` from the Vision extension on a frame stream or an individual tracking branch. Each instance has its own state. The examples below show the node's `config` object.
+
+| Strategy | Required input | Selection |
+| --- | --- | --- |
+| `visual` | Camera frames, optionally with `camera.motion_gate` regions | Compare sharpness, exposure and stability in a time window. |
+| `detections` | `vision.detect` with `emit_mode=annotate` or `filter` | Compare frames with valid detections in a time window. The highest scoring object represents its frame. |
+| `passage` | Individual events from `vision.track` | Compare observations of the same tracked subject throughout its event. |
+
+To inspect scores without filtering, set `policy=score_only` with any strategy. The latest selector writes its decision to `payload.best_frame`. Its `quality` score is independent of detector confidence. Use per-node telemetry to compare selectors. For object scores, visibility estimates clipping at the image boundary. It cannot tell whether another object blocks the subject.
+
+### Limit detector input {/* #best-frame-window */}
+
+Connect `camera.source` → `camera.motion_gate` → `vision.best_frame` → `vision.detect`. Set `inference_interval_seconds=0` on the detector. A second interval can skip the selected frame.
+
+```json
+{
+  "strategy": "visual",
+  "policy": "window",
+  "input_artifact_name": "main",
+  "region": "auto",
+  "target_fps": 1,
+  "emit_first": true,
+  "maximum_age_ms": 1500
+}
+```
+
+With `region=auto`, the selector prefers verified motion regions and falls back to the full image if none are available. Use `full` to compare entire images. A camera movement invalidates the pending selection. The selected packet keeps its original image, geometry and capture time.
+
+Here the first eligible frame can leave immediately. It consumes the first slot. If it leaves at 0 ms and a frame captured at 200 ms wins the next slot, the latter leaves at or after 1,000 ms and retains its 200 ms timestamp. A second motion trigger cannot bypass this limit. The selector drops expired candidates. Keep `maximum_age_ms` at least as long as the window to give early candidates a chance.
+
+An upstream rate limit of one frame per second leaves few candidates at this setting. Check the actual input rate and missed short passages before increasing the window. To compare already detected scenes, use `strategy=detections` and `policy=window` on a branch parallel to tracking. This spends the detection work on every analyzed frame and leaves tracking cadence intact.
+
+### Save improvements per passage {/* #best-frame-passage */}
+
+Use `vision.detect` in `annotate` mode before `vision.track`. A detector in `events` mode opens and closes each detection separately. Connect continuous consumers directly to the tracker and add a second branch from `vision.track` through `vision.best_frame`, `core.store_images` and `core.notify`.
+
+```json
+{
+  "strategy": "passage",
+  "policy": "improvement",
+  "input_artifact_name": "main",
+  "minimum_improvement": 0.05
+}
+```
+
+The selector forwards `OPEN`, all `UPDATE` packets and `CLOSE`. The selected image is **optional** on this branch. Only the first eligible observation and subsequent improvements include it. With scores of 0.50, 0.53, 0.80 and 0.70, storage receives images for 0.50 and 0.80. A margin of zero still requires a strictly higher score. Closing the event does not emit another photo.
+
+Set `input_artifact_name=main` on both storage and notification. Set `stored_image_policy=latest_for_input` on the notification to use the latest successfully stored image for that key. If no such image was saved, the notification can arrive without a photo. The default `legacy` policy can choose a different photo by confidence at close.
+
+For a crop, insert `vision.crop_objects` **after** selection. Set `input_artifact_name=main`, `output_artifact_name=evidence`, `missing_policy=pass_through`, `fallback_to_detections=false` and `crop_close_frames=false`. Reserve `evidence` for this branch and point both storage and notification to it. This preserves updates without pixels and prevents a different detection from supplying the crop.
+
 ## Spatial histories across cadence limits {/* #spatial-histories */}
 
 Tracking events accumulate mapped observations before their update interval.

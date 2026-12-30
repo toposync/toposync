@@ -284,6 +284,37 @@ export function projectWorldToStage(point: { x: number; z: number }, bounds: Bou
   };
 }
 
+export type Main2DLayout = {
+  bounds: BoundsXZ;
+  stageWidth: number;
+  stageHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+};
+
+/** Keep using the full stage for rendering and markers. Only the camera changes. */
+export function fitMain2DArea(layout: Main2DLayout, area: BoundsXZ): ViewTransform {
+  const { bounds, stageWidth, stageHeight, viewportWidth, viewportHeight } = layout;
+  const box = padBounds(area, 0.08);
+  const min = projectWorldToStage({ x: box.minX, z: box.minZ }, bounds, stageWidth, stageHeight);
+  const max = projectWorldToStage({ x: box.maxX, z: box.maxZ }, bounds, stageWidth, stageHeight);
+  const fit = computeFitTransform(viewportWidth, viewportHeight, max.x - min.x, max.y - min.y);
+  return {
+    scale: fit.scale,
+    x: viewportWidth / 2 - (min.x + max.x) / 2 * fit.scale,
+    y: viewportHeight / 2 - (min.y + max.y) / 2 * fit.scale,
+  };
+}
+
+/** Resize or reload without changing the world point under the viewport center. */
+export function preserveMain2DCenter(previous: Main2DLayout, next: Main2DLayout, view: ViewTransform): ViewTransform {
+  const box = computeMain2DVectorViewBox({ ...previous, transform: view });
+  const center = projectWorldToStage({ x: (box.minX + box.maxX) / 2, z: (box.minZ + box.maxZ) / 2 },
+    next.bounds, next.stageWidth, next.stageHeight);
+  const scale = previous.viewportWidth / (box.maxX - box.minX) * (next.bounds.maxX - next.bounds.minX) / next.stageWidth;
+  return { scale, x: next.viewportWidth / 2 - center.x * scale, y: next.viewportHeight / 2 - center.y * scale };
+}
+
 export function clusterMain2DMarkers(args: {
   markers: Main2DMarkerStage[];
   transform: ViewTransform;

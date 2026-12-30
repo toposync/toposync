@@ -9,6 +9,8 @@ import {
   computeFitTransform,
   computeMain2DBounds,
   computeMain2DVectorViewBox,
+  fitMain2DArea,
+  preserveMain2DCenter,
   stableStringify,
 } from "./shared";
 import { computeMain2DEffectDeltaCrop, type Main2DEffectPixelBuffer } from "./effectDelta";
@@ -196,4 +198,40 @@ test("a rejected render does not poison a retry or start work for a cancelled su
   assert.equal(calls, 0);
   await assert.rejects(renders.run("scene", undefined, render), { message: "transport" });
   assert.equal(await renders.run("scene", undefined, render), 42);
+});
+
+test("an initial area fits in the complete stage even at large offsets and low raster resolution", () => {
+  const area = { minX: 42, maxX: 48, minZ: -65, maxZ: -35 };
+  const bounds = { minX: -150, maxX: 350, minZ: -150, maxZ: 150 };
+  for (const resolution of [8, 96]) {
+    const stage = {
+      bounds, stageWidth: 500 * resolution, stageHeight: 300 * resolution,
+      viewportWidth: 390, viewportHeight: 692,
+    };
+    const transform = fitMain2DArea(stage, area);
+    const visible = computeMain2DVectorViewBox({ ...stage, transform });
+    assert.ok(Math.abs(6 * resolution * transform.scale - 114.54) < 0.01);
+    assert.ok(Math.abs((visible.minX + visible.maxX) / 2 - 45) < 1e-8);
+    assert.ok(Math.abs((visible.minZ + visible.maxZ) / 2 + 50) < 1e-8);
+    assert.ok(visible.minZ < area.minZ && visible.maxZ > area.maxZ);
+  }
+});
+
+test("manual zoom keeps its center and scale across rotation and a reloaded stage", () => {
+  const stage = {
+    bounds: { minX: -80, maxX: 120, minZ: -40, maxZ: 60 },
+    stageWidth: 2000, stageHeight: 1000, viewportWidth: 390, viewportHeight: 692,
+  };
+  const rotated = {
+    bounds: { minX: -120, maxX: 180, minZ: -100, maxZ: 100 },
+    stageWidth: 6000, stageHeight: 4000, viewportWidth: 844, viewportHeight: 240,
+  };
+  const transform = { x: -925, y: -543, scale: 2.5 };
+  const before = computeMain2DVectorViewBox({ ...stage, transform });
+  const next = preserveMain2DCenter(stage, rotated, transform);
+  const after = computeMain2DVectorViewBox({ ...rotated, transform: next });
+  assert.ok(Math.abs(after.minX + after.maxX - before.minX - before.maxX) < 1e-8);
+  assert.ok(Math.abs(after.minZ + after.maxZ - before.minZ - before.maxZ) < 1e-8);
+  assert.ok(Math.abs((before.maxX - before.minX) / stage.viewportWidth -
+    (after.maxX - after.minX) / rotated.viewportWidth) < 1e-8);
 });

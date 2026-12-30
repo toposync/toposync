@@ -25,6 +25,7 @@ type Props = {
   interactionMode?: "navigate" | "select";
   enableKeyboardShortcuts?: boolean;
   toolSnapToGrid?: boolean;
+  initialViewAreaId?: string;
   hiddenElementIds?: string[];
   lockedElementIds?: string[];
   selectedElementIds?: string[];
@@ -374,6 +375,7 @@ export function Viewport2D({
   interactionMode = "select",
   enableKeyboardShortcuts = true,
   toolSnapToGrid = true,
+  initialViewAreaId,
   hiddenElementIds,
   lockedElementIds,
   selectedElementIds,
@@ -442,6 +444,7 @@ export function Viewport2D({
   const rotateHoverRef = useRef(false);
   const vertexHoverRef = useRef<VertexHandleHit | null>(null);
   const spacePressedRef = useRef(false);
+  const initialViewAreaIdRef = useRef(initialViewAreaId);
   const hiddenElementIdsRef = useRef<Set<string>>(new Set());
   const lockedElementIdsRef = useRef<Set<string>>(new Set());
 
@@ -509,6 +512,8 @@ export function Viewport2D({
     displayRotationDegreesRef.current = normalizeDisplayRotationDegrees(displayRotationDegrees);
     drawRef.current?.();
   }, [displayRotationDegrees]);
+
+  useEffect(() => { initialViewAreaIdRef.current = initialViewAreaId; }, [initialViewAreaId]);
 
   useEffect(() => {
     hiddenElementIdsRef.current = new Set(hiddenElementIds ?? []);
@@ -1557,7 +1562,8 @@ export function Viewport2D({
           if (mode === "tracing") return 0.5;
           return -1;
         }
-        if (group === "areas") return 0;
+        // A transparent framing area must leave the rooms underneath selectable.
+        if (group === "areas") return el.id === initialViewAreaIdRef.current && readNumber(el.props.opacity, 1) < 0.001 ? -0.5 : 0;
         if (group === "walls") return 1;
         return 2;
       };

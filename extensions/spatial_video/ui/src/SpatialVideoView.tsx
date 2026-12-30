@@ -1,3 +1,6 @@
+import { isViewportControl, useViewportGesture } from "../../../../frontend/shared/main2d/useViewportGesture";
+import { fitOrthographicCamera, moveOrthographicCamera, type CameraMotion } from "./orthographicCamera";
+import { pinBounds, useSpatialFraming, SpatialProjectionStatus } from "./spatialFraming";
 import { useViewportWheel } from "../../../../frontend/shared/main2d/useViewportWheel";
 import type { HostI18n } from "@toposync/plugin-api";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -107,26 +110,6 @@ function computeSceneBounds(elements: CompositionElement[], elementTypesById: Re
     minZ: bounds.minZ - padZ,
     maxZ: bounds.maxZ + padZ,
   };
-}
-
-function fitOrthographicCamera(camera: THREE.OrthographicCamera, bounds: BoundsXZ, width: number, height: number): void {
-  const aspect = width > 0 && height > 0 ? width / height : 1;
-  const spanX = Math.max(1e-6, bounds.maxX - bounds.minX);
-  const spanZ = Math.max(1e-6, bounds.maxZ - bounds.minZ);
-  const worldHeight = Math.max(spanZ * 1.12, 2);
-  const worldWidth = Math.max(spanX * 1.12, worldHeight * aspect);
-  const halfHeight = Math.max(worldHeight, worldWidth / aspect) / 2;
-  const halfWidth = halfHeight * aspect;
-  camera.left = -halfWidth;
-  camera.right = halfWidth;
-  camera.top = halfHeight;
-  camera.bottom = -halfHeight;
-  const centerX = (bounds.minX + bounds.maxX) / 2;
-  const centerZ = (bounds.minZ + bounds.maxZ) / 2;
-  camera.position.set(centerX, 80, centerZ);
-  camera.lookAt(centerX, 0, centerZ);
-  camera.zoom = 1;
-  camera.updateProjectionMatrix();
 }
 
 function cameraWorldBounds(camera: THREE.OrthographicCamera): BoundsXZ {
@@ -346,6 +329,8 @@ export function SpatialVideoView({ i18n, onConfigureElement,
   elements,
   elementTypesById,
   compositionId,
+  initialViewBounds,
+  autoFrameNotification,
   viewSettings,
   activeNotification,
   activeNotificationRenderer,
@@ -358,7 +343,8 @@ export function SpatialVideoView({ i18n, onConfigureElement,
   const projectionGroupRef = useRef<THREE.Group | null>(null);
   const projectionEntriesRef = useRef<Map<string, ProjectionEntry>>(new Map());
   const needsRenderRef = useRef(true);
-  const pointerDownRef = useRef<{ x: number; y: number; cameraX: number; cameraZ: number; moved: boolean } | null>(null);
+  const maximumZoom = useRef(8);
+  const initialBoundsRef = useRef(initialViewBounds);
   const lastSizeRef = useRef({ width: 1, height: 1 });
   const sceneBounds = useMemo(() => computeSceneBounds(elements, elementTypesById), [elements, elementTypesById]);
   const sceneBoundsRef = useRef<BoundsXZ>(sceneBounds);
@@ -397,9 +383,10 @@ export function SpatialVideoView({ i18n, onConfigureElement,
     };
   }, [notificationOverlay]);
 
+  const pinData = useMemo(() => notificationOverlay?.pin(), [notificationOverlay, version]);
+  const { frame, frameRef, interact, controls } = useSpatialFraming(i18n, compositionId, initialViewBounds,
+    autoFrameNotification === false ? undefined : activeNotification?.id, pinBounds(pinData));
   const notificationPin = useMemo(() => {
-    if (!notificationOverlay) return null;
-    const pinData = notificationOverlay.pin();
     if (!pinData) return null;
 
     const { width, height } = lastSizeRef.current;
@@ -413,17 +400,24 @@ export function SpatialVideoView({ i18n, onConfigureElement,
       priority: pinData.priority,
       closed: pinData.closed,
     };
-  }, [notificationOverlay, viewBounds, version]);
-
-  useEffect(() => {
-    sceneBoundsRef.current = sceneBounds;
-  }, [sceneBounds]);
+  }, [pinData, viewBounds, version]);
 
   const syncViewBounds = useCallback((next: BoundsXZ) => {
     if (!boundsChanged(viewBoundsRef.current, next)) return;
     viewBoundsRef.current = next;
     setViewBounds(next);
   }, []);
+
+  const fitCamera = useCallback((size: { width: number; height: number }) => {
+    const camera = cameraRef.current;
+    if (!camera) return;
+    const previousHeight = frameRef.current.mode === "manual" ? lastSizeRef.current.height : undefined;
+    lastSizeRef.current = size;
+    maximumZoom.current = fitOrthographicCamera(camera, sceneBoundsRef.current, size,
+      initialBoundsRef.current, frameRef.current.bounds, previousHeight);
+    syncViewBounds(cameraWorldBounds(camera));
+    requestRender();
+  }, [frameRef, requestRender, syncViewBounds]);
 
   const { candidates, activePoses, unavailable, liveViewsLoading, liveViewsError } = useProjectionSources(
     { compositionId, elements, elementTypesById }, projectionEntriesRef,
@@ -462,11 +456,8 @@ export function SpatialVideoView({ i18n, onConfigureElement,
     const resize = () => {
       const width = Math.max(1, container.clientWidth);
       const height = Math.max(1, container.clientHeight);
-      lastSizeRef.current = { width, height };
       renderer.setSize(width, height, false);
-      fitOrthographicCamera(camera, sceneBoundsRef.current, width, height);
-      syncViewBounds(cameraWorldBounds(camera));
-      requestRender();
+      fitCamera({ width, height });
     };
     const observer = new ResizeObserver(resize);
     observer.observe(container);
@@ -510,16 +501,13 @@ export function SpatialVideoView({ i18n, onConfigureElement,
       cameraRef.current = null;
       projectionGroupRef.current = null;
     };
-  }, [requestRender, syncViewBounds]);
+  }, [fitCamera]);
 
   useEffect(() => {
-    const camera = cameraRef.current;
-    if (!camera) return;
-    const { width, height } = lastSizeRef.current;
-    fitOrthographicCamera(camera, sceneBounds, width, height);
-    syncViewBounds(cameraWorldBounds(camera));
-    requestRender();
-  }, [compositionId, requestRender, sceneBounds, syncViewBounds]);
+    sceneBoundsRef.current = sceneBounds;
+    initialBoundsRef.current = initialViewBounds;
+    fitCamera(lastSizeRef.current);
+  }, [fitCamera, frame, initialViewBounds, sceneBounds]);
 
   const panoramaLayer = usePanoramaGroundLayer(sceneRef, elements, elementTypesById, requestRender);
 
@@ -533,49 +521,27 @@ export function SpatialVideoView({ i18n, onConfigureElement,
     requestRender();
   }, [activePoses, candidates, meshDensity, projectionStrategyId, requestRender]);
 
-  const handleWheel = useCallback((event: WheelEvent) => {
-    event.preventDefault();
+  const moveCamera = useCallback((motion: CameraMotion) => {
     const camera = cameraRef.current;
     if (!camera) return;
-    const factor = Math.exp(-event.deltaY * 0.0018);
-    camera.zoom = Math.max(0.35, Math.min(8, camera.zoom * factor));
-    camera.updateProjectionMatrix();
+    interact();
+    moveOrthographicCamera(camera, lastSizeRef.current, maximumZoom.current, motion);
     syncViewBounds(cameraWorldBounds(camera));
     requestRender();
-  }, [requestRender, syncViewBounds]);
+  }, [interact, requestRender, syncViewBounds]);
 
+  const handleWheel = useCallback((event: WheelEvent) => {
+    const root = containerRef.current;
+    if (!root || isViewportControl(event.target)) return;
+    event.preventDefault();
+    const rect = root.getBoundingClientRect();
+    const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    moveCamera({ from: point, to: point, factor: Math.exp(-event.deltaY * 0.0018) });
+  }, [moveCamera]);
   useViewportWheel(containerRef, handleWheel);
 
-  const handlePointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    const camera = cameraRef.current;
-    if (!camera || event.button !== 0) return;
-    pointerDownRef.current = { x: event.clientX, y: event.clientY, cameraX: camera.position.x, cameraZ: camera.position.z, moved: false };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  }, []);
-
-  const handlePointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    const pointer = pointerDownRef.current;
-    const camera = cameraRef.current;
-    if (!pointer || !camera) return;
-    const dx = event.clientX - pointer.x;
-    const dy = event.clientY - pointer.y;
-    if (Math.abs(dx) + Math.abs(dy) > 3) pointer.moved = true;
-    const unitsPerPixel = (camera.top - camera.bottom) / Math.max(1, lastSizeRef.current.height) / camera.zoom;
-    camera.position.x = pointer.cameraX - dx * unitsPerPixel;
-    camera.position.z = pointer.cameraZ - dy * unitsPerPixel;
-    syncViewBounds(cameraWorldBounds(camera));
-    requestRender();
-  }, [requestRender, syncViewBounds]);
-
-  const handlePointerUp = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    const pointer = pointerDownRef.current;
-    pointerDownRef.current = null;
-    try {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    } catch {
-      // ignore
-    }
-    if (!pointer || pointer.moved || !onElementActivated) return;
+  const gesture = useViewportGesture(moveCamera, (event) => {
+    if (!onElementActivated) return;
     const renderer = rendererRef.current;
     if (!renderer) return;
     const rect = renderer.domElement.getBoundingClientRect();
@@ -609,7 +575,7 @@ export function SpatialVideoView({ i18n, onConfigureElement,
         return;
       }
     }
-  }, [elementTypesById, elements, onElementActivated]);
+  });
 
   const markerStatusByElementId = useMemo(() => {
     const out = new Map<string, MarkerVideoStatus>();
@@ -633,21 +599,17 @@ export function SpatialVideoView({ i18n, onConfigureElement,
     return markers.map(({ elementId, marker }, index) => {
       const screen = worldToScreen({ x: marker.x, z: marker.z }, rect, viewBounds);
       return { elementId, marker, status: markerStatusByElementId.get(elementId) ?? null, index, x: screen.x, y: screen.y };
-    });
+    }).filter(({ x, y }) => x >= 0 && x < width && y >= 0 && y < height);
   }, [markerStatusByElementId, markers, viewBounds]);
 
   return (
     <div
       ref={containerRef}
       className="viewportRoot"
-      style={{ position: "relative", overflow: "hidden", background: "var(--color-canvas2d-background)" }}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={() => {
-        pointerDownRef.current = null;
-      }}
+      style={{ position: "relative", overflow: "hidden", touchAction: "none", background: "var(--color-canvas2d-background)" }}
+      {...gesture}
     >
+      {controls}
       <VectorMapLayer
         elements={elements}
         elementTypesById={elementTypesById}
@@ -664,13 +626,6 @@ export function SpatialVideoView({ i18n, onConfigureElement,
         layer="above-video"
         zIndex={2}
       />
-      <style>
-        {`
-          @keyframes spatialVideoMarkerSpin {
-            to { transform: rotate(360deg); }
-          }
-        `}
-      </style>
       <div style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 3 }}>
         {notificationPin ? (
           <SpatialNotificationPinView
@@ -694,6 +649,7 @@ export function SpatialVideoView({ i18n, onConfigureElement,
             ].filter(Boolean).join(" ")}
             title={[marker.subtitle ? `${marker.title} · ${marker.subtitle}` : marker.title, status?.title].filter(Boolean).join(" · ")}
             aria-label={marker.title}
+            data-viewport-marker=""
             onPointerDown={(event) => event.stopPropagation()}
             onClick={() => onElementActivated?.(elementId, "click")}
             style={{
@@ -752,7 +708,7 @@ export function SpatialVideoView({ i18n, onConfigureElement,
           </button>
         ))}
       </div>
-      {panoramaLayer.ready > 0 ? <span role="status" data-testid="panorama-ground-status" style={{ position: "absolute", bottom: 12, left: 12, padding: "6px 10px", background: "var(--color-surface-solid)", color: "var(--color-text-primary)", borderRadius: 8, pointerEvents: "none" }}>{i18n.t("ext.spatial_video.saved_count", { count: panoramaLayer.ready })}</span> : null}
+      <SpatialProjectionStatus count={panoramaLayer.ready} i18n={i18n} />
       <SpatialVideoCompatibilityNotice
         loading={liveViewsLoading || panoramaLayer.loading}
         error={liveViewsError}

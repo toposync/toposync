@@ -710,3 +710,18 @@ def test_read_failure_is_safe_and_does_not_poison_the_next_export(pair, monkeypa
     response = source.get("/api/compositions/laboratory/package")
     assert response.status_code == 200
     assert read_package(response.content)[1]["files/plans/floor.png"] == b"synthetic-floor"
+
+
+def test_initial_view_keeps_transparent_area_reference_after_transfer(pair):
+    (_, origin, source), (_, destination, target) = pair
+    drawing = composition()
+    drawing.elements.append(CompositionElement(
+        id="property", type="com.toposync.structural.area",
+        props={"vertices": [{"x": 0, "z": 0}, {"x": 6, "z": 0}, {"x": 6, "z": 30}], "opacity": 0},
+    ))
+    drawing.meta = {"initial_view_area_id": "property"}
+    asyncio.run(origin.set_active_composition(drawing))
+    package = source.get("/api/compositions/laboratory/package").content
+    apply(target, package, preview(target, package).json()).raise_for_status()
+    restored = asyncio.run(ConfigStore(paths=destination.paths).load())
+    assert next(item for item in restored.compositions if item.id == drawing.id) == drawing

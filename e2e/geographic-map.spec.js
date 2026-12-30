@@ -26,14 +26,20 @@ test.beforeEach(async ({ page, request }) => {
     }
   });
   await page.route("https://tile.openstreetmap.org/**", route => route.fulfill({ body: transparentTile, contentType: "image/png" }));
+  const reading = (entity_id, state, sequence) => ({
+    entity_id, state, toposync: { generation: 1, sequence, age_ms: 0, valid_for_ms: 60000, status: "current" },
+  });
   await page.route("**/api/home_assistant/**", route => {
-    if (route.request().url().endsWith("/states")) return route.fulfill({ json: { "switch.geographic-first": { entity_id: "switch.geographic-first", state: "off" }, "switch.geographic-second": { entity_id: "switch.geographic-second", state: "off" } } });
+    if (route.request().url().endsWith("/states")) return route.fulfill({ json: {
+      "switch.geographic-first": reading("switch.geographic-first", "off", 1),
+      "switch.geographic-second": reading("switch.geographic-second", "off", 1),
+    } });
     if (route.request().url().includes("/stream")) return route.fulfill({ status: 200, body: "", contentType: "text/event-stream" });
     return route.fulfill({ json: [] });
   });
   await page.route("**/api/events/home_assistant.**", route => {
     commands.push(JSON.parse(route.request().postData()));
-    return route.fulfill({ json: { payload: {}, result: { state: "on" }, prevented_default: false, stopped: false } });
+    return route.fulfill({ json: { payload: {}, result: { state: "on", live_state: reading(commands.at(-1).payload.entity_id, "on", 2) }, prevented_default: false, stopped: false } });
   });
 });
 test.afterEach(() => { expect(pageErrors).toEqual([]); });
@@ -502,7 +508,7 @@ test.describe('map continuity', () => {
     await page.getByRole('button', { name: /^Spaces\b/ }).click();
     await page.getByRole('button', { name: 'Open editor for First', exact: true }).click();
     await page.getByRole('button', { name: 'Back', exact: true }).click();
-    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page).toHaveURL(/\/settings\?panel=__compositions__$/);
     await expect(page.getByRole('button', { name: 'Open editor for First', exact: true })).toBeVisible();
   });
 
@@ -575,6 +581,51 @@ test.describe('simplified main map', () => {
     await openMap(page);
     await expect(page.locator('.geographicPinPosition,.geographicCompositionLayer polyline')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'First switch', exact: true })).toBeVisible();
+  });
+
+  test('an off-centre initial area fits a rotated map, independently of the auto-selected occurrence', async ({ page, request }) => {
+    const composition = await (await request.get(`${backend}/api/composition`)).json();
+    composition.meta.initial_view_area_id = "floor";
+    const floor = composition.elements.find(element => element.id === "floor");
+    floor.props.vertices = [{ x: 120, z: 0 }, { x: 132, z: 0 }, { x: 132, z: 12 }, { x: 120, z: 12 }];
+    floor.position.x = 126;
+    const marker = composition.elements.find(element => element.id === "same-switch");
+    marker.position = { ...marker.position, x: 126, z: 6 };
+    expect((await request.put(`${backend}/api/composition`, { data: composition })).ok()).toBe(true);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMap(page);
+    const control = page.locator(".geographicRecenter");
+    const layer = page.locator('.geographicCompositionLayer[data-composition-id="geographic-first"]');
+    const width = () => layer.locator("canvas").evaluate(canvas => {
+      const x = canvas.geographicTestVertices?.map(point => point.x) ?? [];
+      return x.length ? Math.max(...x) - Math.min(...x) : 0;
+    });
+    await expect(layer.locator("[data-notification-id]")).toHaveCount(1);
+    await expect(control).toHaveText("Show all");
+    await expect.poll(width).toBeGreaterThan(130);
+    const initialWidth = await width();
+    expect(initialWidth).toBeLessThan(290);
+    await control.click();
+    await expect(control).toHaveText("Return to initial area");
+    await expect.poll(width).toBeLessThan(initialWidth / 3);
+    await control.click();
+    await expect.poll(width).toBeCloseTo(initialWidth, 0);
+    await zoomOut(page);
+    await expect(control).toHaveText("Return to initial area");
+    await control.click();
+    await expect.poll(width).toBeCloseTo(initialWidth, 0);
+
+    await page.getByRole("button", { name: "Open notifications", exact: true }).click();
+    await page.getByRole("button", { name: "Expand occurrence list" }).click();
+    await page.locator(".notificationCard.isActive").click();
+    await expect(layer.locator("[data-notification-id]")).toBeInViewport();
+    await expect(control).toHaveText("Return to initial area");
+    await control.click();
+    await expect(control).toHaveText("Show all");
+    await page.getByRole("button", { name: "Frame occurrence", exact: true }).click();
+    await expect(layer.locator("[data-notification-id]")).toBeInViewport();
+    expect((await (await request.get(`${backend}/api/composition`)).json()).meta).toEqual(composition.meta);
+    expect(commands).toHaveLength(0);
   });
 
   test('recenter appears after manual movement and realtime updates preserve the view', async ({ page, request }) => {

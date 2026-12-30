@@ -134,3 +134,137 @@ test("overlapping lights remain separate screen layers while zooming and retryin
   expect(successfulRetries).toBe(1);
   expect(unexpectedWrites).toEqual([]);
 });
+
+for (const renderMode of ["2d", "vector2d"]) {
+  test("pinch zooms the scene and preserves the midpoint in " + renderMode, async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "Uses two real touch contacts via DevTools");
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { composition, unexpectedWrites } = await compositionFixture(page, { renderMode });
+    composition.elements = [element("span", "com.toposync.core.measurement.line", {
+      points: [{ x: -5, z: -5 }, { x: 5, z: 5 }],
+    })];
+    await page.route("**/api/files/exists?**", route => route.fulfill({ json: { exists: true } }));
+    await page.route("**/files/render2d/*_manifest.json", route => route.fulfill({ json: {
+      version: 9, compositionId: composition.id, widthPx: 100, heightPx: 100, overlays: [],
+      bounds: { minX: -5, maxX: 5, minZ: -5, maxZ: 5 },
+      base: { url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'/%3E" },
+    } }));
+    await page.goto("/");
+    const stage = page.locator(renderMode === "2d" ? ".main2dStage" : ".mainVector2dSvg");
+    await expect(stage).toBeVisible();
+    const measure = () => stage.evaluate(node => {
+      if (node instanceof SVGSVGElement) {
+        const box = node.viewBox.baseVal;
+        return { scale: 1 / box.width, center: (box.x + box.width / 2) / box.width };
+      }
+      const rect = node.getBoundingClientRect();
+      return { scale: rect.width, center: (195 - rect.x) / rect.width };
+    });
+    const session = await page.context().newCDPSession(page);
+    await session.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    const touch = (type, xs) => session.send("Input.dispatchTouchEvent", {
+      type, touchPoints: xs.map((x, id) => ({ x, y: 420, id })),
+    });
+    const before = await measure();
+    await touch("touchStart", [150, 240]);
+    await touch("touchMove", [60, 330]);
+    await touch("touchEnd", []);
+    await expect.poll(async () => (await measure()).scale / before.scale).toBeCloseTo(3, 1);
+    const after = await measure();
+    expect(Math.abs(after.center - before.center * (renderMode === "2d" ? 1 : 3))).toBeLessThan(0.015);
+    expect(await page.evaluate(() => visualViewport.scale)).toBe(1);
+    await page.locator(".viewportRecenter").click();
+    await expect.poll(async () => (await measure()).scale / before.scale).toBeCloseTo(1, 2);
+    expect(unexpectedWrites).toEqual([]);
+  });
+}
+
+for (const renderMode of ["2d", "vector2d"]) {
+  test("the initial area, group details and a pinch on a marker do not issue commands in " + renderMode,
+    async ({ page, browserName }) => {
+      test.skip(browserName !== "chromium", "Uses two touch contacts via DevTools");
+      await page.setViewportSize({ width: 390, height: 844 });
+      const { composition, writes, unexpectedWrites } = await compositionFixture(page, { renderMode });
+      const rectangle = (x, z) => [{ x, z }, { x: -x, z }, { x: -x, z: -z }, { x, z: -z }];
+      const lights = ["light.first", "light.second", "light.street"];
+      composition.meta = { initial_view_area_id: "yard" };
+      composition.elements = [
+        element("city", "com.toposync.structural.area", { vertices: rectangle(200, 120) }),
+        element("yard", "com.toposync.structural.area", { vertices: rectangle(3, 15), opacity: 0 }),
+        ...lights.map(id => element(id, "com.toposync.home_assistant.item", {
+          items: [{ kind: "entity", domain: "light", id }],
+          server_id: "local", primary_entity_id: id, special_view: "none",
+        }, id === "light.street" ? 140 : 0)),
+      ];
+      await page.route("**/api/extensions", route => route.continue());
+      await page.route("**/api/home_assistant/local/stream?**", route => route.fulfill({ status: 204 }));
+      await page.route("**/api/home_assistant/local/states", route => route.fulfill({
+        json: Object.fromEntries(lights.map(id => [id, {
+          entity_id: id, state: "on", toposync: { generation: 1, sequence: 1, status: "current", age_ms: 0, valid_for_ms: 60000 },
+        }])),
+      }));
+      await page.route("**/api/files/exists?**", route => route.fulfill({ json: { exists: true } }));
+      await page.route("**/files/render2d/*_manifest.json", route => route.fulfill({ json: {
+        version: 9, compositionId: composition.id, widthPx: 4000, heightPx: 2400, overlays: [],
+        bounds: { minX: -200, maxX: 200, minZ: -120, maxZ: 120 },
+        base: { url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4000' height='2400'/%3E" },
+      } }));
+      await page.goto("/");
+      const group = page.locator(".main2dMarkerCluster");
+      const recenter = page.locator(".viewportRecenter");
+      await expect(recenter).toHaveText("Show all");
+      const stage = page.locator(renderMode === "2d" ? ".main2dStage" : ".mainVector2dSvg");
+      const measure = () => stage.evaluate(node => {
+        const root = node.closest(".viewportRoot").getBoundingClientRect();
+        const marker = node.closest(".viewportRoot").querySelector(".main2dMarkerCluster").getBoundingClientRect();
+        const pixelsPerMeter = node instanceof SVGSVGElement ? node.getScreenCTM().a : node.getBoundingClientRect().width / 400;
+        return {
+          pixelsPerMeter, height: root.height,
+          x: marker.x + marker.width / 2 - root.x - root.width / 2,
+          y: marker.y + marker.height / 2 - root.y - root.height / 2,
+        };
+      });
+      await expect(group).toBeVisible();
+      const street = page.getByRole("button", { name: /light.street/ });
+      await expect(street).toHaveCount(0);
+      const initial = await measure();
+      expect(initial.pixelsPerMeter).toBeCloseTo(0.96 * initial.height / (30 * 1.16), 1);
+      await recenter.click();
+      await expect(recenter).toHaveText("Return to initial area");
+      await expect(street).toBeVisible();
+      expect((await measure()).pixelsPerMeter).toBeLessThan(initial.pixelsPerMeter / 10);
+      await recenter.click();
+      await expect(recenter).toHaveText("Show all");
+      await expect(street).toHaveCount(0);
+      await group.click();
+      const row = page.getByRole("button", { name: /Details for light.first, Active/ });
+      await row.click();
+      await expect(page.getByRole("button", { name: "Toggle", exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(row).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(group).toBeFocused();
+
+      const box = await group.boundingBox();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const session = await page.context().newCDPSession(page);
+      await session.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      const touch = (type, xs) => session.send("Input.dispatchTouchEvent", {
+        type, touchPoints: xs.map((clientX, id) => ({ x: clientX, y, id })),
+      });
+      await touch("touchStart", [x, x + 90]);
+      await touch("touchMove", [x - 90, x + 180]);
+      await touch("touchEnd", []);
+      await expect.poll(async () => (await measure()).pixelsPerMeter / initial.pixelsPerMeter).toBeCloseTo(3, 1);
+      await expect(page.locator(".main2dClusterList")).toHaveCount(0);
+      const zoomed = await measure();
+      expect(Math.abs(zoomed.x + 90)).toBeLessThan(2);
+      await page.setViewportSize({ width: 844, height: 390 });
+      await expect.poll(async () => (await measure()).height).toBeLessThan(initial.height);
+      await expect.poll(async () => Math.abs((await measure()).y - zoomed.y)).toBeLessThan(2);
+      expect(Math.abs((await measure()).x - zoomed.x)).toBeLessThan(2);
+      await expect(recenter).toHaveText("Return to initial area");
+      expect(writes).toEqual([]);
+      expect(unexpectedWrites).toEqual([]);
+    });
+}

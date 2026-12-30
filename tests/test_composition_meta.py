@@ -228,3 +228,37 @@ def test_older_clients_complete_first_space_on_any_deliberate_write(tmp_path):
 
     for action in ("save", "metadata", "rename", "new", "import"):
         asyncio.run(check(action))
+
+
+def test_initial_view_choice_roundtrips_per_space_and_requires_write_access(tmp_path, monkeypatch):
+    from test_auth_local import _create_client, _setup_owner
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        _setup_owner(client)
+        first = client.get("/api/composition").json()
+        first["elements"] = [{"id": "home", "type": "com.toposync.structural.area"}]
+        first["meta"]["initial_view_area_id"] = "home"
+        first = client.put("/api/composition", json=first).json()
+        assert first["meta"]["initial_view_area_id"] == "home"
+
+        second = client.post("/api/compositions", json={"id": "upper", "name": "Upper"}).json()
+        assert "initial_view_area_id" not in second["meta"]
+        second["elements"] = [{"id": "bedroom", "type": "com.toposync.structural.area"}]
+        second["meta"]["initial_view_area_id"] = "bedroom"
+        second = client.put("/api/composition", json=second).json()
+        assert client.post("/api/compositions/ground/activate").json() == first
+        assert client.post("/api/compositions/upper/activate").json() == second
+        del second["meta"]["initial_view_area_id"]
+        assert client.put("/api/composition", json=second).json() == second
+        assert client.post("/api/compositions/ground/activate").json() == first
+
+        client.post("/api/access/users", json={
+            "username": "reader", "display_name": "Reader", "role": "member", "password": "password123",
+        }).raise_for_status()
+        client.cookies.clear()
+        client.post("/api/auth/login", json={
+            "username": "reader", "password": "password123", "device_label": "pytest",
+        }).raise_for_status()
+        assert client.get("/api/composition").json() == first
+        assert client.put("/api/composition", json={**first, "meta": {}}).status_code == 403
+        assert client.get("/api/composition").json() == first

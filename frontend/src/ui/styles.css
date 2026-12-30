@@ -110,9 +110,34 @@ video {
   z-index: var(--z-base);
 }
 
+/* Let wrapped controls reserve their actual height, including when permissions change. */
+.screenRoot:has(> .registeredRenderView) {
+  --toolbar-gutter: 76px;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.screenRoot:has(> .registeredRenderView) > .overlayTopRight {
+  position: relative;
+  inset: auto;
+  grid-area: 1 / 1;
+  justify-self: end;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  margin: 12px max(12px, env(safe-area-inset-right));
+  max-width: calc(100% - var(--toolbar-gutter) - env(safe-area-inset-right) - env(safe-area-inset-left));
+}
+
+@media (min-width: 721px) {
+  .screenRoot:has(> .registeredRenderView.withNotifications) {
+    --toolbar-gutter: calc(var(--notification-rail-width) + 18px);
+  }
+}
+
 .registeredRenderView {
+  grid-area: 2 / 1;
   position: absolute;
-  inset: 64px 0 0;
+  inset: 0;
   min-width: 0;
   min-height: 0;
 }
@@ -2755,7 +2780,7 @@ video {
 .main2dClusterPrimary {
   flex: 1;
   min-width: 0;
-  height: 52px;
+  min-height: 52px;
   padding: 10px 12px;
   border-radius: 14px;
   border: 1px solid var(--border);
@@ -2786,6 +2811,7 @@ video {
 }
 
 .main2dClusterIcon {
+  flex-shrink: 0;
   width: 34px;
   height: 34px;
   border-radius: 12px;
@@ -2807,19 +2833,17 @@ video {
   min-width: 0;
 }
 
+.main2dClusterPrimary > .fa-chevron-right { margin-left: auto; }
+
 .main2dClusterTitle {
   font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .main2dClusterSubtitle {
   font-size: 12px;
-  color: rgba(230, 232, 242, 0.72);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--textMuted);
+  overflow-wrap: anywhere;
 }
 
 .overlayTopRight {
@@ -4691,7 +4715,6 @@ video {
 @media (max-width: 720px) {
   .registeredRenderView,
   .registeredRenderView.withNotifications {
-    top: 112px;
     left: 0;
   }
 
@@ -8472,7 +8495,7 @@ input[type="file"]:focus-visible,
 .mainVector2dStatus {
   position: absolute;
   right: var(--space-4);
-  bottom: var(--space-4);
+  bottom: calc(68px + env(safe-area-inset-bottom));
   z-index: 12;
   max-width: min(360px, calc(100% - var(--space-8)));
   padding: var(--space-2) var(--space-3);
@@ -9466,7 +9489,31 @@ select {
 .geographicResults button { width: 100%; text-align: left; white-space: normal; }
 .geographicResults li + li { margin-top: 4px; }
 .geographicError { position: absolute; left: 12px; bottom: 28px; z-index: 600; max-width: calc(100% - 24px); box-sizing: border-box; margin: 0; padding: 8px 12px; background: var(--panel); font-size: 12px; border-radius: var(--radius-control); pointer-events: none; }
-.geographicRecenter { position: absolute; top: 12px; left: 12px; z-index: 600; }
+.viewportRecenter, .geographicRecenter {
+  position: absolute;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  z-index: 20;
+  max-width: calc(100% - 24px);
+  min-height: 44px;
+  padding: 8px 14px;
+  pointer-events: auto;
+  color: var(--text);
+  background: var(--color-surface-solid);
+  border: 1px solid var(--borderStrong);
+  box-shadow: var(--shadow-elevation-1);
+  border-radius: var(--radius-pill);
+  font-weight: 600;
+  cursor: pointer;
+}
+.geographicRecenter { bottom: calc(52px + env(safe-area-inset-bottom)); z-index: 600; }
+.geographicMapStage .notificationFrameButton { left: 12px; right: auto; max-width: calc(100% - 84px); z-index: 550; }
+.main2dMarkerButton:focus-visible, .main2dClusterPrimary:focus-visible,
+.viewportRecenter:focus-visible, .geographicRecenter:focus-visible, .notificationFrameButton:focus-visible {
+  outline: 3px solid var(--color-action-background);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--color-surface-solid);
+}
 .geographicOptions { position: absolute; top: 12px; right: 12px; z-index: 600; }
 .geographicOptions summary { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; cursor: pointer; color: var(--text); background: var(--color-surface-solid); border: 1px solid var(--border); border-radius: var(--radius-control); box-shadow: var(--shadow-elevation-1); list-style: none; }
 .geographicOptions summary::-webkit-details-marker { display: none; }
@@ -9567,6 +9614,7 @@ a[aria-disabled="true"] {
 }
 
 .notificationFrameButton {
+  min-height: 44px;
   position: absolute;
   top: 12px;
   right: 12px;
@@ -9666,10 +9714,18 @@ a[aria-disabled="true"] {
 .spatialProjectionNoticeBody ul { list-style: none; padding: 0; margin: 0; }
 .spatialProjectionNoticeBody li { padding-block: 12px; border-top: 1px solid var(--border); }
 .spatialProjectionNoticeBody button { min-height: 44px; }
-@media (max-width: 720px) {
-  .geographicScreen > .overlayTopRight { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) repeat(3, 44px); gap: 4px; left: 8px; right: 8px; width: auto; }
-  .geographicScreen > .overlayTopRight > button { min-width: 0; width: 100%; height: 44px; padding-inline: 6px; }
-  .geographicScreen .notificationSpatialViewport { top: 64px; }
+@media (max-width: 720px), (pointer: coarse) {
+  .screenRoot:has(> .registeredRenderView) > .overlayTopRight {
+    margin-block: 10px;
+    gap: 4px;
+  }
+  .screenRoot:has(> .registeredRenderView) > .overlayTopRight > button,
+  .screenRoot:has(> .registeredRenderView) .notificationsToggleButton {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .screenRoot:has(> .registeredRenderView) > .overlayTopRight > .chipButton { padding-inline: 10px; }
+  .screenRoot:has(> .registeredRenderView) > .overlayLeft.isCollapsed { left: max(10px, env(safe-area-inset-left)); }
 }
 .geographicNotificationTarget.isSelected { z-index: 2; }
 .choiceList > button.choiceItem { text-align: left; color: inherit; font: inherit; }

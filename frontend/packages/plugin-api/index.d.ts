@@ -497,6 +497,8 @@ export type Main2DMarker = {
   subtitle?: string;
   icon?: string;
   state?: Main2DMarkerState | null;
+  /** Override whether this marker currently offers its element type's primary action. */
+  hasPrimaryAction?: boolean;
   className?: string;
 };
 
@@ -802,6 +804,10 @@ export type HostUi = {
 };
 
 export type RenderViewContext = {
+  /** Optional opening target in the composition's X/Z coordinates, before viewport padding. */
+  initialViewBounds?: BoundsXZ;
+  /** False when the current notification should be displayed without moving the camera. */
+  autoFrameNotification?: boolean;
   onConfigureElement?: (elementId?: string, initialAction?: string) => void;
   compositionId: string;
   compositionName: string;

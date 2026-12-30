@@ -28,7 +28,7 @@ export { computeMain2DEffectDeltaCrop };
 export type { Main2DEffectPixelBuffer };
 
 const EFFECT_RENDER_DIR_ID = "render2d-effects";
-const EFFECT_RENDER_VERSION = 2 as const;
+const EFFECT_RENDER_VERSION = 3 as const;
 
 export type Main2DEffectOverlayManifest = {
   id: string;
@@ -526,6 +526,23 @@ async function captureEffectOverlay(args: {
       signal: args.signal,
     });
     try {
+      // Each shadow map uses a fragment sampler. Reserve half for material textures
+      // and one shadow for the effect, keeping ambient shadows identical in both passes.
+      const budget = Math.floor(renderer.capabilities.maxTextures / 2);
+      const environmentLights: THREE.Light[] = [];
+      const targetLights: THREE.Light[] = [];
+      for (const { element, instance } of instances) {
+        const lights = element === targetElement ? targetLights : environmentLights;
+        instance.object.traverseVisible((node) => {
+          if (node.castShadow && (node as THREE.Light).isLight) lights.push(node as THREE.Light);
+        });
+      }
+      if (environmentLights.length >= budget) {
+        for (const light of environmentLights) light.castShadow = false;
+        environmentLights.length = 0;
+      }
+      for (const light of targetLights.slice(budget - environmentLights.length)) light.castShadow = false;
+
       await warmupCapture(renderer, scene, camera, instances, {
         warmupSeconds: args.target.warmupSeconds ?? 0.35,
         maxWaitMs: 5000,

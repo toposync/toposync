@@ -246,3 +246,23 @@ test("bad geometry and failing adapters refuse the entire selection without side
   assert.equal(bad.error(), true);
   assert.equal(bad.updates(), 0);
 });
+
+test("initial view follows a unique local area and ignores unavailable or invalid geometry", () => {
+  const area = { id: "room", type: "shape", props: { extent: 4 } };
+  const shape = { layerGroup: "areas", getMain2DBounds: element =>
+    ({ minX: 0, minZ: -1, maxX: element.props.extent, maxZ: 1 }) };
+  const resolve = (id, items = [area], definition = shape) =>
+    geometry.exports.resolveInitialViewArea(id, items, { shape: definition });
+  assert.equal(resolve("room").bounds.maxX, 4);
+  area.props.extent = 6;
+  assert.equal(resolve("room").bounds.maxX, 6);
+  for (const id of [null, {}, "", "other"]) assert.equal(resolve(id), undefined);
+  assert.equal(resolve("room", [area, { ...area }]), undefined);
+  assert.equal(resolve("room", [area], { ...shape, layerGroup: "walls" }), undefined);
+  assert.equal(resolve("room", [area], {}), undefined);
+  assert.equal(resolve("room", [area], { ...shape, getMain2DBounds() { throw new Error("unavailable"); } }), undefined);
+  for (const extent of [0, -1, Infinity, NaN]) {
+    area.props.extent = extent;
+    assert.equal(resolve("room"), undefined);
+  }
+});

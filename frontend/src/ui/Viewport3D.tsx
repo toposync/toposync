@@ -1,3 +1,4 @@
+import { fitCameraAngledOverview, initialOverviewBounds, updateOverviewDepth } from "../../shared/overview3d";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useLivePositions } from "./automatic/LivePositions";
 import { NotificationFraming } from "./notifications/notificationFraming";
@@ -6,6 +7,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 
 import type {
+  BoundsXZ,
   CompositionElement,
   Element3DInstance,
   ElementType,
@@ -25,10 +27,14 @@ type Props = {
   onElementActivated?: (elementId: string, intent?: "click" | "dblclick" | "longpress") => void;
   viewSettings: ViewSettings;
   compositionId?: string;
+  initialViewBounds?: BoundsXZ;
+  autoFrameNotification?: boolean;
   activeNotification?: Notification | null;
   activeNotificationRenderer?: NotificationRenderer | null;
   onOpenImage?: (args: { url: string; title?: string; subtitle?: string }) => void;
 };
+
+type CameraView = "area" | "all" | "notification" | "manual";
 
 type Tracked = {
   type: string;
@@ -41,8 +47,6 @@ const ALLOW_PICK_WHEN_GHOST_WALLS = "__toposyncAllowPickWhenGhostWalls";
 const FULL_WALL_HEIGHT = 2.7;
 const FOCUS_HIGHLIGHT_COLOR = 0x3b82f6;
 const GHOST_WALLS_MATERIAL_STATE_KEY = "__toposyncGhostWallsOriginal";
-const AUTO_FIT_GRACE_MS = 3500;
-const AUTO_FIT_THROTTLE_MS = 220;
 const MAX_INTERACTIVE_PIXEL_RATIO = 2;
 
 function expandBoundsByVisibleObject(target: THREE.Box3, root: THREE.Object3D): boolean {
@@ -128,91 +132,6 @@ function fitCameraTopDown(camera: THREE.PerspectiveCamera, controls: OrbitContro
 
   controls.maxDistance = Math.max(controls.maxDistance, height * 4);
   controls.minDistance = Math.min(controls.minDistance, Math.max(0.5, height * 0.05));
-  controls.update();
-}
-
-function fitCameraAngledOverview(camera: THREE.PerspectiveCamera, controls: OrbitControls, bounds: THREE.Box3): void {
-  const paddedBounds = bounds.clone();
-  const size = new THREE.Vector3();
-  paddedBounds.getSize(size);
-
-  const padXZ = Math.max(0.35, Math.max(size.x, size.z) * 0.08);
-  const padY = Math.max(0.08, size.y * 0.04);
-  paddedBounds.expandByVector(new THREE.Vector3(padXZ, padY, padXZ));
-
-  const center = new THREE.Vector3();
-  paddedBounds.getCenter(center);
-  paddedBounds.getSize(size);
-
-  // Keep the orbit target close to the ground, but fit using the real camera frustum
-  // so tall walls/models don't get clipped or appear shifted.
-  const targetY = paddedBounds.min.y + Math.min(0.4, size.y * 0.12);
-  const target = new THREE.Vector3(center.x, targetY, center.z);
-
-  // Bird's-eye / 3-quarters view (from a corner) to give depth while keeping the full plan visible.
-  const polar = 0.68; // angle from +Y axis (0 = top-down, PI/2 = horizon)
-  const azimuth = Math.PI * 0.25; // 45° corner view
-
-  const direction = new THREE.Vector3();
-  direction.setFromSpherical(new THREE.Spherical(1, polar, azimuth));
-
-  const corners: THREE.Vector3[] = Array.from({ length: 8 }, () => new THREE.Vector3());
-  const min = paddedBounds.min;
-  const max = paddedBounds.max;
-  corners[0].set(min.x, min.y, min.z);
-  corners[1].set(min.x, min.y, max.z);
-  corners[2].set(min.x, max.y, min.z);
-  corners[3].set(min.x, max.y, max.z);
-  corners[4].set(max.x, min.y, min.z);
-  corners[5].set(max.x, min.y, max.z);
-  corners[6].set(max.x, max.y, min.z);
-  corners[7].set(max.x, max.y, max.z);
-
-  const projected = new THREE.Vector3();
-  const margin = 0.92;
-
-  const vFov = THREE.MathUtils.degToRad(camera.fov);
-  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
-  const minFov = Math.max(0.001, Math.min(vFov, hFov));
-
-  let maxRadius = 0;
-  for (const corner of corners) maxRadius = Math.max(maxRadius, corner.distanceTo(target));
-  let high = maxRadius > 0 ? maxRadius / Math.sin(minFov / 2) : 2.0;
-  if (!Number.isFinite(high) || high <= 0) high = 2.0;
-  high *= 1.15;
-
-  const fits = (distance: number) => {
-    camera.position.copy(target).addScaledVector(direction, distance);
-    camera.lookAt(target);
-    camera.updateMatrixWorld(true);
-    for (const corner of corners) {
-      projected.copy(corner).project(camera);
-      if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y) || !Number.isFinite(projected.z)) return false;
-      if (Math.abs(projected.x) > margin || Math.abs(projected.y) > margin) return false;
-      if (projected.z < -1 || projected.z > 1) return false;
-    }
-    return true;
-  };
-
-  if (!fits(high)) {
-    while (!fits(high) && high < 2000) high *= 1.25;
-  }
-
-  let low = 0;
-  for (let i = 0; i < 22; i += 1) {
-    const mid = (low + high) / 2;
-    if (fits(mid)) high = mid;
-    else low = mid;
-  }
-
-  const distance = high * 1.03;
-
-  controls.target.copy(target);
-  camera.position.copy(target).addScaledVector(direction, distance);
-  camera.lookAt(target);
-
-  controls.maxDistance = Math.max(controls.maxDistance, distance * 4);
-  controls.minDistance = Math.min(controls.minDistance, Math.max(0.15, distance * 0.06));
   controls.update();
 }
 
@@ -310,6 +229,8 @@ export function Viewport3D({
   onElementActivated,
   viewSettings,
   compositionId,
+  initialViewBounds,
+  autoFrameNotification = true,
   activeNotification,
   activeNotificationRenderer,
   onOpenImage,
@@ -345,11 +266,15 @@ export function Viewport3D({
   const compositionIdRef = useRef<string | undefined>(compositionId);
   const notificationOverlayElementsRef = useRef<CompositionElement[] | null>(null);
   const lastElementsContextRef = useRef<CompositionElement[] | null>(null);
-  const lastAutoFitCompositionIdRef = useRef<string | null>(null);
-  const userInteractedWithCameraRef = useRef(false);
-  const autoFitUntilRef = useRef<number>(0);
-  const autoFitLastBoundsRef = useRef<THREE.Box3 | null>(null);
-  const autoFitLastCheckTsRef = useRef<number>(0);
+  const initialBounds = useMemo(() => initialOverviewBounds(initialViewBounds, viewSettings.wallHeight), [
+    initialViewBounds?.minX, initialViewBounds?.maxX, initialViewBounds?.minZ, initialViewBounds?.maxZ, viewSettings.wallHeight,
+  ]);
+  const initialBoundsRef = useRef(initialBounds);
+  const sceneBoundsRef = useRef<THREE.Box3 | null>(null);
+  const sceneBoundsDirtyRef = useRef(true);
+  const autoFrameNotificationRef = useRef(autoFrameNotification);
+  const [cameraView, setCameraView] = useState<CameraView>(initialBounds ? "area" : "all");
+  const cameraViewRef = useRef(cameraView);
   const requestRenderRef = useRef<(() => void) | null>(null);
   const notificationFramingRef = useRef(new NotificationFraming());
 
@@ -379,7 +304,26 @@ export function Viewport3D({
     elementTypesByIdRef.current = elementTypesById;
   }, [elementTypesById]);
 
+  function selectView(next: CameraView): void {
+    if (cameraViewRef.current === next) return;
+    cameraViewRef.current = next;
+    setCameraView(next);
+  }
+
+  function fitOverview(): void {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    const view = cameraViewRef.current;
+    if (!camera || !controls || view === "manual") return;
+    if (view === "notification") return frameNotification(true);
+    const bounds = view === "area" ? initialBoundsRef.current : sceneBoundsRef.current;
+    if (!bounds) return;
+    fitCameraAngledOverview(camera, controls, bounds, sceneBoundsRef.current);
+    requestRenderRef.current?.();
+  }
+
   function frameNotification(force = false): void {
+    if (!force && !autoFrameNotificationRef.current) return;
     const framing = notificationFramingRef.current;
     const notification = activeNotificationRef.current;
     framing.select(`${compositionIdRef.current ?? ""}:${notification?.id ?? ""}`);
@@ -392,12 +336,11 @@ export function Viewport3D({
       new THREE.Vector3(evidenceBounds.minX - 0.8, 0, evidenceBounds.minZ - 0.8),
       new THREE.Vector3(evidenceBounds.maxX + 0.8, 1.2, evidenceBounds.maxZ + 0.8),
     );
-    const contextBounds = computeTrackedBounds(trackedRef.current);
-    if (contextBounds) bounds.union(contextBounds);
-    fitCameraAngledOverview(camera, controls, bounds);
+    const contextBounds = sceneBoundsRef.current;
+    if (!initialBoundsRef.current && contextBounds) bounds.union(contextBounds);
+    fitCameraAngledOverview(camera, controls, bounds, contextBounds);
     framing.didFit();
-    autoFitUntilRef.current = 0;
-    lastAutoFitCompositionIdRef.current = compositionIdRef.current ?? null;
+    selectView("notification");
     requestRenderRef.current?.();
   }
 
@@ -490,34 +433,43 @@ export function Viewport3D({
   }
 
   useEffect(() => {
+    const differentSpace = compositionIdRef.current !== compositionId;
+    const previous = initialBoundsRef.current;
+    compositionIdRef.current = compositionId;
+    initialBoundsRef.current = initialBounds;
+    if (differentSpace) {
+      sceneBoundsRef.current = null;
+      sceneBoundsDirtyRef.current = true;
+      notificationFramingRef.current.reset();
+      requestRenderRef.current?.();
+    }
+    const view = cameraViewRef.current;
+    if (!differentSpace) {
+      if (view === "notification") return;
+      // A renderer arriving late must not replace a manual view.
+      if (view === "manual" && !previous) return;
+      if (previous && initialBounds && previous.min.x === initialBounds.min.x && previous.max.x === initialBounds.max.x &&
+          previous.min.z === initialBounds.min.z && previous.max.z === initialBounds.max.z && view !== "area") return;
+    }
+    selectView(initialBounds ? "area" : "all");
+    fitOverview();
+  }, [compositionId, initialBounds]);
+
+  useEffect(() => {
+    // An implicit selection can later be opened explicitly without changing its id.
+    if (autoFrameNotification && !autoFrameNotificationRef.current) notificationFramingRef.current.reset();
+    if (cameraViewRef.current === "notification" && activeNotificationRef.current?.id !== activeNotification?.id) {
+      selectView("manual");
+    }
+    autoFrameNotificationRef.current = autoFrameNotification;
     activeNotificationRef.current = activeNotification ?? null;
-    syncNotificationOverlay();
-  }, [activeNotification]);
-
-  useEffect(() => {
-    syncNotificationOverlay();
-  }, [elements]);
-
-  useEffect(() => {
     activeNotificationRendererRef.current = activeNotificationRenderer ?? null;
     syncNotificationOverlay();
-  }, [activeNotificationRenderer]);
+  }, [activeNotification, autoFrameNotification, activeNotificationRenderer, elements, compositionId]);
 
   useEffect(() => {
     onOpenImageRef.current = onOpenImage;
   }, [onOpenImage]);
-
-  useEffect(() => {
-    compositionIdRef.current = compositionId;
-    if (compositionId !== lastAutoFitCompositionIdRef.current) {
-      lastAutoFitCompositionIdRef.current = null;
-      userInteractedWithCameraRef.current = false;
-      autoFitUntilRef.current = Date.now() + AUTO_FIT_GRACE_MS;
-      autoFitLastBoundsRef.current = null;
-      autoFitLastCheckTsRef.current = 0;
-    }
-    syncNotificationOverlay();
-  }, [compositionId]);
 
   const focusables = useMemo(() => {
     const out: Array<{ id: string; x: number; z: number }> = [];
@@ -581,14 +533,16 @@ export function Viewport3D({
     controls.update();
     controlsRef.current = controls;
 
-    const handleControlsStart = () => {
-      notificationFramingRef.current.interact();
-      userInteractedWithCameraRef.current = true;
-      autoFitUntilRef.current = 0;
+    let navigating = false;
+    const handleControlsStart = () => { navigating = true; };
+    const handleControlsChange = () => {
+      if (navigating) {
+        notificationFramingRef.current.interact();
+        selectView("manual");
+      }
       requestRenderRef.current?.();
     };
-    const handleControlsChange = () => requestRenderRef.current?.();
-    const handleControlsEnd = () => requestRenderRef.current?.();
+    const handleControlsEnd = () => { navigating = false; };
     controls.addEventListener("start", handleControlsStart);
     controls.addEventListener("change", handleControlsChange);
     controls.addEventListener("end", handleControlsEnd);
@@ -597,7 +551,7 @@ export function Viewport3D({
     let needsRender = true;
     let lastFrameTs = 0;
     let lastSize = { width: 0, height: 0 };
-    const autoFitSize = new THREE.Vector3();
+    const depthScratch = new THREE.Vector3();
 
     function scheduleFrame() {
       if (raf || document.hidden) return;
@@ -626,9 +580,9 @@ export function Viewport3D({
       lastSize = { width: w, height: h };
       renderer.setSize(w, h);
       labelRenderer.setSize(w, h);
-      camera.aspect = h > 0 ? w / h : 1;
+      camera.aspect = h > 0 && w > 0 ? w / h : 1;
       camera.updateProjectionMatrix();
-      if (notificationFramingRef.current.canFitResize) frameNotification(true);
+      if (w && h) fitOverview();
       requestRender();
     }
 
@@ -652,33 +606,17 @@ export function Viewport3D({
       }
       if (tickInstance("notificationOverlay", notificationOverlayRef.current?.tick, dt)) wantsNextFrame = true;
 
-      const now = Date.now();
-      const autoFitUntil = autoFitUntilRef.current;
-      if (autoFitUntil && now <= autoFitUntil && !userInteractedWithCameraRef.current && !notificationFramingRef.current.preserveView) {
-        wantsNextFrame = true;
-        const lastCheckTs = autoFitLastCheckTsRef.current;
-        if (!lastCheckTs || now - lastCheckTs >= AUTO_FIT_THROTTLE_MS) {
-          autoFitLastCheckTsRef.current = now;
-          const bounds = computeTrackedBounds(trackedRef.current);
-          if (bounds) {
-            const prev = autoFitLastBoundsRef.current;
-            let changed = !prev;
-            if (prev) {
-              prev.getSize(autoFitSize);
-              const tol = Math.max(0.06, autoFitSize.length() * 0.01);
-              changed = bounds.min.distanceTo(prev.min) > tol || bounds.max.distanceTo(prev.max) > tol;
-            }
-
-            if (changed) {
-              fitCameraAngledOverview(camera, controls, bounds);
-              autoFitLastBoundsRef.current = bounds.clone();
-              lastAutoFitCompositionIdRef.current = compositionIdRef.current ?? null;
-              shouldRender = true;
-            }
-          }
+      // Renderer invalidations include models arriving after the first paint or after a gesture.
+      // Camera motion needs only a depth update, never a traversal of the scene.
+      if (sceneBoundsDirtyRef.current) {
+        sceneBoundsDirtyRef.current = false;
+        const previous = sceneBoundsRef.current;
+        const bounds = computeTrackedBounds(trackedRef.current);
+        sceneBoundsRef.current = bounds;
+        const view = cameraViewRef.current;
+        if (bounds && !previous?.equals(bounds) && (view === "all" || (view === "notification" && !initialBoundsRef.current))) {
+          fitOverview();
         }
-      } else if (autoFitUntil && now > autoFitUntil) {
-        autoFitUntilRef.current = 0;
       }
 
       const controlsChanged = controls.update();
@@ -690,6 +628,7 @@ export function Viewport3D({
 
       if (shouldRender) {
         focusHelperRef.current?.update();
+        updateOverviewDepth(camera, sceneBoundsRef.current, depthScratch, controls);
         renderer.render(scene, camera);
         labelRenderer.render(scene, camera);
       }
@@ -730,7 +669,6 @@ export function Viewport3D({
     const DRAG_THRESHOLD_PX = 6;
     const LONG_PRESS_MS = 520;
     const DOUBLE_CLICK_MS = 320;
-    const CLICK_DELAY_MS = 240;
 
     let downElementId: string | null = null;
     let longPressTimer: number | null = null;
@@ -784,7 +722,17 @@ export function Viewport3D({
       }
     }
 
+    function cancelTap() {
+      if (longPressTimer) window.clearTimeout(longPressTimer);
+      longPressTimer = null;
+      downAt = null;
+    }
+
     function handlePointerDown(e: PointerEvent) {
+      if (!e.isPrimary || e.button !== 0) {
+        cancelTap();
+        return;
+      }
       containerEl.focus();
       downAt = { x: e.clientX, y: e.clientY };
       dragged = false;
@@ -826,8 +774,9 @@ export function Viewport3D({
       longPressTimer = null;
 
       if (!downAt) return;
+      const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
       downAt = null;
-      if (dragged) return;
+      if (!e.isPrimary || dragged || moved >= DRAG_THRESHOLD_PX) return;
       const handler = onElementActivatedRef.current;
       if (!handler) {
         tryHandleNotificationOverlay(e.clientX, e.clientY);
@@ -869,7 +818,7 @@ export function Viewport3D({
           if (!pendingClick || pendingClick.id !== id) return;
           pendingClick = null;
           handler(id, "click");
-        }, CLICK_DELAY_MS),
+        }, DOUBLE_CLICK_MS),
       };
     }
 
@@ -880,7 +829,7 @@ export function Viewport3D({
     renderer.domElement.addEventListener("pointerdown", handlePointerDown);
     renderer.domElement.addEventListener("pointermove", handlePointerMove);
     renderer.domElement.addEventListener("pointerup", handlePointerUp);
-    renderer.domElement.addEventListener("pointercancel", handlePointerUp);
+    renderer.domElement.addEventListener("pointercancel", cancelTap);
     renderer.domElement.addEventListener("contextmenu", handleContextMenu);
 
     return () => {
@@ -901,7 +850,7 @@ export function Viewport3D({
       renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
       renderer.domElement.removeEventListener("pointermove", handlePointerMove);
       renderer.domElement.removeEventListener("pointerup", handlePointerUp);
-      renderer.domElement.removeEventListener("pointercancel", handlePointerUp);
+      renderer.domElement.removeEventListener("pointercancel", cancelTap);
       renderer.domElement.removeEventListener("contextmenu", handleContextMenu);
       document.removeEventListener("visibilitychange", handleVisibilityChange, { capture: true });
       window.removeEventListener("toposync:invalidate", handleInvalidate as EventListener);
@@ -919,9 +868,8 @@ export function Viewport3D({
       controls.dispose();
       controlsRef.current = null;
       notificationFramingRef.current.reset();
-      lastAutoFitCompositionIdRef.current = null;
-      userInteractedWithCameraRef.current = false;
-      autoFitUntilRef.current = 0;
+      sceneBoundsRef.current = null;
+      sceneBoundsDirtyRef.current = true;
 
       if (notificationOverlayRef.current) {
         scene.remove(notificationOverlayRef.current.object);
@@ -1055,7 +1003,10 @@ export function Viewport3D({
             view,
             elements,
             compositionId: compositionIdRef.current,
-            requestRender: () => requestRenderRef.current?.(),
+            requestRender: () => {
+              sceneBoundsDirtyRef.current = true;
+              requestRenderRef.current?.();
+            },
           },
           element,
         );
@@ -1104,20 +1055,10 @@ export function Viewport3D({
       }
     }
 
-    const fitKey = compositionId ?? null;
-    const controls = controlsRef.current;
-    if (controls && !notificationFramingRef.current.preserveView && !userInteractedWithCameraRef.current && lastAutoFitCompositionIdRef.current !== fitKey) {
-      const bounds = computeTrackedBounds(tracked);
-      if (bounds) {
-        fitCameraAngledOverview(camera, controls, bounds);
-        lastAutoFitCompositionIdRef.current = fitKey;
-        autoFitLastBoundsRef.current = bounds.clone();
-        autoFitUntilRef.current = Date.now() + AUTO_FIT_GRACE_MS;
-        autoFitLastCheckTsRef.current = 0;
-        changed = true;
-      }
+    if (changed) {
+      sceneBoundsDirtyRef.current = true;
+      requestRenderRef.current?.();
     }
-    if (changed) requestRenderRef.current?.();
   }, [
     elements,
     elementTypesById,
@@ -1177,7 +1118,7 @@ export function Viewport3D({
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
-    if (e.defaultPrevented) return;
+    if (e.defaultPrevented || e.target !== e.currentTarget) return;
     if (e.key === "Escape") {
       if (focusedElementId) {
         e.preventDefault();
@@ -1232,6 +1173,14 @@ export function Viewport3D({
   }
 
   return <div className="viewportRoot" ref={containerRef} tabIndex={0} onKeyDown={handleKeyDown}>
+    {onElementActivated && <button type="button" className="button viewportRecenter" onPointerDown={event => event.stopPropagation()}
+      onClick={() => {
+        notificationFramingRef.current.interact();
+        selectView(initialBounds && cameraView !== "area" ? "area" : "all");
+        fitOverview();
+      }}>
+      {i18n.t(!initialBounds ? "core.map.recenter" : cameraView === "area" ? "core.ui.initial_view.show_all" : "core.ui.initial_view.return")}
+    </button>}
     {activeNotification ? <button type="button" className="notificationFrameButton"
       onPointerDown={event => event.stopPropagation()} onClick={() => frameNotification(true)}>
       {i18n.t("core.ui.notifications.frame_selection", {}, "Frame occurrence")}

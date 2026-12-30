@@ -24,7 +24,7 @@ export function SpatialVideoCompatibilityNotice({ loading, error, issues: panora
   const partial = hasCompatibleProjection;
   const title = t(`ext.spatial_video.notice_${loading ? "loading" : partial ? "partial" : error || issues.length ? "failed" : "empty"}`);
   return <div role={loading ? "status" : "alert"} className={`spatialProjectionNotice${partial ? " isPartial" : ""}`}>
-    <div className="spatialProjectionNoticeBody" onPointerDown={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}>
+    <div className="spatialProjectionNoticeBody" data-viewport-control="" onPointerDown={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}>
       <strong><i className={`fa-solid fa-${loading ? "spinner" : "circle-info"}`} aria-hidden="true" /> {title}</strong>
       {!loading && <p>{t(partial ? "ext.spatial_video.notice_partial_help" : "ext.spatial_video.notice_empty_help")}</p>}
       {issues.length > 0 && <details open={expanded || !partial} onToggle={event => setExpanded(event.currentTarget.open)}><summary>{t("ext.spatial_video.affected", { count: issues.length })}</summary><ul>

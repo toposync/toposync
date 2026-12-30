@@ -1,4 +1,26 @@
-import type { CompositionElement, CompositionElementPatch, ElementType, PlanePoint } from "@toposync/plugin-api";
+import type { BoundsXZ, CompositionElement, CompositionElementPatch, ElementType, PlanePoint } from "@toposync/plugin-api";
+
+/** Resolve only a unique local area. A missing extension must leave the full view available. */
+export function resolveInitialViewArea(
+  id: unknown, elements: CompositionElement[], definitions: Record<string, ElementType>,
+): { element: CompositionElement; bounds: BoundsXZ } | undefined {
+  if (typeof id !== "string" || !id.trim()) return;
+  const matches = elements.filter(element => element.id === id);
+  if (matches.length !== 1) return;
+  const element = matches[0];
+  const definition = definitions[element.type];
+  if (definition?.layerGroup !== "areas" || !definition.getMain2DBounds) return;
+  try {
+    const bounds = definition.getMain2DBounds(element);
+    if (!bounds) return;
+    const { minX, maxX, minZ, maxZ } = bounds;
+    if (![minX, maxX, minZ, maxZ, maxX - minX, maxZ - minZ].every(Number.isFinite) ||
+        maxX <= minX || maxZ <= minZ) return;
+    return { element, bounds };
+  } catch {
+    return;
+  }
+}
 
 type PathKind = ElementType["editorPath"];
 

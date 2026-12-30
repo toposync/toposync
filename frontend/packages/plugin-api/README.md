@@ -14,6 +14,10 @@ This package contains the stable host-side types used by Module Federation remot
 
 A render view that works with an empty composition can set `requiresCompositionElements: false`. The host then leaves the viewport available to the view, including its first-use controls. Omitting the property preserves the existing empty-composition guidance.
 
+Spatial views can use `RenderViewContext.initialViewBounds` to frame the selected area on entry and on return. These are unpadded bounds in local X/Z coordinates. Keep the full scene navigable. If the field is absent, fit the full scene as usual. When `autoFrameNotification` is `false`, keep the selected notification visible without moving the camera. Its default is `true`.
+
+For a marker whose primary action depends on a live reading, return `Main2DMarker.hasPrimaryAction` to describe whether a tap can run that action. If omitted, the host uses the element type's primary action. Always validate the action again when invoked.
+
 ## Install
 
 ```bash

@@ -1,5 +1,5 @@
 import { useEffect, useReducer } from "react";
-import { resolveToposyncUrl } from "@toposync/plugin-api";
+import { resolveToposyncUrl, type HostApi } from "@toposync/plugin-api";
 
 import {
   HOME_ASSISTANT_RECONNECT_INITIAL_DELAY_MS,
@@ -9,6 +9,7 @@ import {
   HOME_ASSISTANT_STREAM_REFRESH_DELAY_MS,
 } from "./constants";
 import { fetchHomeAssistantStates } from "./api/homeAssistantApi";
+import { domainFromEntityId, isToggleDomain } from "./domain";
 import { LiveReadings } from "./liveReadings";
 import type { HomeAssistantLiveState } from "./types";
 
@@ -18,6 +19,8 @@ class LiveServer {
   counts = new Map<string, number>();
   listeners = new Set<() => void>();
   readings = new LiveReadings();
+  private pending = new Map<string, Promise<boolean>>();
+  private failures = new Map<string, { generation: number; sequence: number; denied: boolean; expiry?: number }>();
   private source?: EventSource;
   private poll?: number;
   private expiry?: number;
@@ -34,6 +37,80 @@ class LiveServer {
       try { listener(); } catch (error) { console.warn("Home Assistant state listener failed", error); }
     }
     window.dispatchEvent(new CustomEvent("toposync:invalidate"));
+  }
+
+  // A dialog may be the only subscriber. Retain its failure briefly across remounts,
+  // without keeping a live connection, the reading itself or any server error text.
+  releaseAction(id: string): void {
+    if (this.counts.has(id) || this.pending.has(id)) return;
+    const failure = this.failures.get(id);
+    if (failure) {
+      window.clearTimeout(failure.expiry);
+      failure.expiry = window.setTimeout(() => {
+        if (this.counts.has(id) || this.failures.get(id) !== failure) return;
+        this.failures.delete(id);
+        this.releaseAction(id);
+      }, 30_000);
+    } else if (!this.counts.size && !this.pending.size && !this.failures.size) {
+      servers.delete(this.id);
+    }
+  }
+
+  actionStatus(id: string): "pending" | "checking" | "unconfirmed" | "denied" | undefined {
+    if (this.pending.has(id)) return "pending";
+    const failed = this.failures.get(id);
+    if (!failed) return;
+    if (failed.denied) return "denied";
+    // A cached response can still be current, but cannot confirm a failed toggle.
+    const current = this.readings.get(id, performance.now())?.toposync;
+    return current?.status === "current" && (current.generation > failed.generation ||
+      (current.generation === failed.generation && current.sequence > failed.sequence)) ? "unconfirmed" : "checking";
+  }
+
+  canToggle(id: string): boolean {
+    const action = this.actionStatus(id);
+    return (!action || action === "unconfirmed") && isToggleDomain(domainFromEntityId(id)) &&
+      this.readings.get(id, performance.now())?.toposync?.status === "current";
+  }
+
+  toggle(api: HostApi, id: string): Promise<boolean> {
+    const pending = this.pending.get(id);
+    if (pending) return pending;
+    const started = performance.now();
+    const before = this.readings.get(id, started);
+    const validity = before?.toposync;
+    if (!validity || !this.canToggle(id)) return Promise.resolve(false);
+
+    // Register before emitting, even if a listener triggers another shortcut or the dialog remounts.
+    window.clearTimeout(this.failures.get(id)?.expiry);
+    this.failures.delete(id);
+    let denied = false;
+    const action = Promise.resolve().then(async () => {
+      const response = await api.emitEvent("home_assistant.primary_action_requested", {
+        server_id: this.id, entity_id: id,
+      });
+      const state = response?.result?.live_state;
+      this.accept({ [id]: state }, started);
+      const after = this.readings.get(id, performance.now());
+      return state?.entity_id === id && state.toposync?.status === "current" &&
+        after?.toposync?.status === "current" && after.state !== before?.state;
+    }).catch(error => {
+      denied = error?.status === 401 || error?.status === 403;
+      return false;
+    }).then(confirmed => {
+      if (!confirmed) {
+        const { generation, sequence } = this.readings.get(id, performance.now())?.toposync ?? validity;
+        this.failures.set(id, { generation, sequence, denied });
+      }
+      return confirmed;
+    }).finally(() => {
+      this.pending.delete(id);
+      this.releaseAction(id);
+      this.notify();
+    });
+    this.pending.set(id, action);
+    this.notify();
+    return action;
   }
 
   private scheduleExpiry(): void {
@@ -54,7 +131,9 @@ class LiveServer {
     let changed = false;
     const now = performance.now();
     for (const [key, raw] of Object.entries(data)) {
-      if (this.counts.has(key) && this.readings.apply(key, raw, now, started)) changed = true;
+      if (!this.counts.has(key)) continue;
+      const checking = this.failures.has(key) && this.actionStatus(key) === "checking";
+      if (this.readings.apply(key, raw, now, started) || (checking && this.actionStatus(key) !== "checking")) changed = true;
     }
     this.scheduleExpiry();
     if (changed) this.notify();
@@ -135,10 +214,7 @@ class LiveServer {
     this.closeStream();
     window.clearTimeout(this.poll);
     window.clearTimeout(this.expiry);
-    if (!this.counts.size) {
-      servers.delete(this.id);
-      return;
-    }
+    if (!this.counts.size) return;
     this.scheduleExpiry();
     this.poll = window.setTimeout(() => void this.refresh(), HOME_ASSISTANT_REST_REFRESH_DELAY_MS);
     this.reconnect = window.setTimeout(() => this.connect(), HOME_ASSISTANT_STREAM_REFRESH_DELAY_MS);
@@ -166,6 +242,7 @@ export function watchHomeAssistantLiveStates(serverId: string, entityIds: string
       else {
         stream.counts.delete(id);
         stream.readings.delete(id);
+        stream.releaseAction(id);
       }
     }
     ids.clear();
@@ -183,9 +260,16 @@ export function getHomeAssistantLiveState(serverId: string, entityId: string): H
   return servers.get(serverId)?.readings.get(entityId, performance.now()) ?? null;
 }
 
-export function applyHomeAssistantAction(serverId: string, entityId: string, response: unknown, started: number): void {
-  const state = (response as { result?: { live_state?: unknown } })?.result?.live_state;
-  servers.get(serverId)?.accept({ [entityId]: state }, started);
+export function canToggleHomeAssistantEntity(serverId: string, entityId: string): boolean {
+  return servers.get(serverId)?.canToggle(entityId) ?? false;
+}
+
+export function toggleHomeAssistantEntity(api: HostApi, serverId: string, entityId: string): Promise<boolean> {
+  return servers.get(serverId)?.toggle(api, entityId) ?? Promise.resolve(false);
+}
+
+export function homeAssistantActionStatus(serverId: string, entityId: string) {
+  return servers.get(serverId)?.actionStatus(entityId);
 }
 
 export function useHomeAssistantLiveStates(serverId: string, entityIds: string[]): Record<string, HomeAssistantLiveState | null> {

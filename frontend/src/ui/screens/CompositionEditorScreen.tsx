@@ -1,4 +1,4 @@
-import { polygonArea, pathPoints } from "../compositionGeometry";
+import { polygonArea, pathPoints, resolveInitialViewArea } from "../compositionGeometry";
 import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -45,6 +45,8 @@ type Props = {
   notificationRenderers: NotificationRenderer[];
   compositionName: string;
   georeference: unknown;
+  initialViewArea?: CompositionElement;
+  onSetInitialViewArea?: (id: string | null) => void;
   onSaveGeoreference: (value: Georeference, expected: unknown) => Promise<void>;
   compositions: CompositionSummary[];
   activeCompositionId: string;
@@ -218,6 +220,8 @@ export function CompositionEditorScreen({
   activeNotification,
   notificationRenderers,
   georeference,
+  initialViewArea,
+  onSetInitialViewArea,
   onSaveGeoreference,
   compositions,
   activeCompositionId,
@@ -645,6 +649,11 @@ export function CompositionEditorScreen({
     [editingElementId, elements],
   );
   const editingType = editingElement ? elementTypesById[editingElement.type] ?? null : null;
+  const editingArea = useMemo(
+    () => resolveInitialViewArea(editingElementId, elements, elementTypesById),
+    [editingElementId, elements, elementTypesById],
+  );
+  const replacingArea = initialViewArea && initialViewArea.id !== editingElementId ? initialViewArea : undefined;
 
   useEffect(() => {
     if (editingElement && editingType) setEditingInitialAction(undefined);
@@ -916,6 +925,7 @@ export function CompositionEditorScreen({
         enableKeyboardShortcuts={editorActive && !pickerTool}
         interactionMode={selectedToolId === CORE_TOOL_NAVIGATE_ID ? "navigate" : "select"}
         onDropFiles={onDropFiles}
+        initialViewAreaId={initialViewArea?.id}
         hiddenElementIds={hiddenElementIds}
         lockedElementIds={lockedElementIds}
         selectedElementIds={selectedElementIds}
@@ -1508,6 +1518,25 @@ export function CompositionEditorScreen({
         title={editingTitle}
         onClose={() => setEditingElementId(null)}
       >
+        {editingArea && onSetInitialViewArea && (
+          <div className="field">
+            <label className="chipButton">
+              <input
+                type="checkbox"
+                disabled={transitionPending}
+                checked={initialViewArea?.id === editingArea.element.id}
+                aria-describedby={replacingArea ? "initial-view-replacement" : undefined}
+                onChange={event => onSetInitialViewArea(event.target.checked ? editingArea.element.id : null)}
+              />
+              {t("core.ui.initial_view.checkbox")}
+            </label>
+            {replacingArea && (
+              <span className="cardMeta" id="initial-view-replacement">
+                {t("core.ui.initial_view.replace", { name: replacingArea.name || resolveLocalizedString(elementTypesById[replacingArea.type].name) })}
+              </span>
+            )}
+          </div>
+        )}
         {editingElement ? (
           editingType?.renderEditorModal ? (
             editingType.renderEditorModal({

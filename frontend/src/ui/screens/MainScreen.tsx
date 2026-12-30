@@ -3,6 +3,7 @@ import { StreamingAvailabilityContext } from "../streams/StreamingAvailability";
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
+  BoundsXZ,
   CompositionElement,
   CompositionElementPatch,
   ElementType,
@@ -54,6 +55,8 @@ import { navigate, replace, usePathname } from "../router";
 type Props = {
   compositionName: string;
   georeference: unknown;
+  initialViewBounds?: BoundsXZ;
+  autoFrameNotification?: boolean;
   compositions: CompositionSummary[];
   activeCompositionId: string;
   compositionLoaded: boolean;
@@ -399,6 +402,8 @@ function errorMessage(error: unknown): string {
 export function MainScreen({
   compositionName,
   georeference,
+  initialViewBounds,
+  autoFrameNotification = true,
   compositions,
   activeCompositionId,
   compositionLoaded,
@@ -1171,6 +1176,8 @@ export function MainScreen({
           onElementActivated={handleElementActivated}
           viewSettings={viewSettings}
           compositionId={activeCompositionId}
+          initialViewBounds={initialViewBounds}
+          autoFrameNotification={autoFrameNotification}
           activeNotification={activeNotification}
           activeNotificationRenderer={activeNotificationRenderer}
           onOpenImage={(args) => {
@@ -1188,6 +1195,7 @@ export function MainScreen({
             <div className={`registeredRenderView notificationSpatialViewport${notificationsOpen ? " withNotifications" : ""}`}>
             <MainGeographicViewport viewState={geographicView} compositionId={activeCompositionId} compositionName={compositionName} georeference={georeference}
               elements={elements} elementTypesById={elementTypesById} notifications={activeNotification && !notifications.some(item => item.id === activeNotification.id) ? [...notifications, activeNotification] : notifications}
+              initialViewBounds={initialViewBounds} framingNotificationId={autoFrameNotification ? activeNotificationId : null}
               notificationRenderers={notificationRenderers} activeNotificationId={activeNotificationId}
               onActivateComposition={onActivateComposition} onElementActivated={handleElementActivated}
               onNotification={id => { onSelectNotification(id); setNotificationsOpen(true); setNotificationsExpanded(false); }}
@@ -1199,6 +1207,8 @@ export function MainScreen({
               elements={elements}
               elementTypesById={elementTypesById}
               compositionId={activeCompositionId}
+              initialViewBounds={initialViewBounds}
+              autoFrameNotification={autoFrameNotification}
               onElementActivated={handleElementActivated}
               activeNotification={activeNotification}
               activeNotificationRenderer={activeNotificationRenderer}
@@ -1210,6 +1220,8 @@ export function MainScreen({
               elements={elements}
               elementTypesById={elementTypesById}
               compositionId={activeCompositionId}
+              initialViewBounds={initialViewBounds}
+              autoFrameNotification={autoFrameNotification}
               onElementActivated={handleElementActivated}
               activeNotification={activeNotification}
               activeNotificationRenderer={activeNotificationRenderer}
@@ -1220,6 +1232,8 @@ export function MainScreen({
               {activeRenderView.render({
                 onConfigureElement: (id, action) => onEditComposition(action, id),
                 compositionId: activeCompositionId,
+                initialViewBounds,
+                autoFrameNotification,
                 compositionName,
                 elements,
                 elementTypesById,
@@ -1273,7 +1287,10 @@ export function MainScreen({
           type="button"
           aria-label={`${t("core.ui.rendering")}: ${renderButtonLabel}`}
           title={`${t("core.ui.rendering")}: ${renderButtonLabel}`}
-          onClick={() => setIsRenderModalOpen(true)}
+          onClick={event => {
+            event.currentTarget.focus({ preventScroll: true });
+            setIsRenderModalOpen(true);
+          }}
         >
           <span className="mainSelectorButtonText">{renderButtonLabel}</span>
         </button>
@@ -1283,7 +1300,10 @@ export function MainScreen({
             type="button"
             aria-label={`${t("core.ui.camera_live.selector_label", {}, "Camera")}: ${cameraLiveButtonLabel}`}
             title={`${t("core.ui.camera_live.selector_label", {}, "Camera")}: ${cameraLiveButtonLabel}`}
-            onClick={() => setIsCameraLiveModalOpen(true)}
+            onClick={event => {
+              event.currentTarget.focus({ preventScroll: true });
+              setIsCameraLiveModalOpen(true);
+            }}
           >
             <span className="mainSelectorButtonText">{cameraLiveButtonLabel}</span>
           </button>
@@ -1295,7 +1315,10 @@ export function MainScreen({
             type="button"
             aria-label={`${t("core.ui.composition")}: ${compositionButtonLabel}`}
             title={`${t("core.ui.composition")}: ${compositionButtonLabel}`}
-            onClick={() => setIsCompositionModalOpen(true)}
+            onClick={event => {
+              event.currentTarget.focus({ preventScroll: true });
+              setIsCompositionModalOpen(true);
+            }}
           >
             <span className="mainSelectorButtonText">{compositionButtonLabel}</span>
           </button>
@@ -1724,17 +1747,17 @@ export function MainScreen({
             if (!views.length && !builtins.length) return null;
             return <React.Fragment key={group}>
               <h3 className="renderViewGroupTitle">{t(`core.map.${group === "panorama" ? "projection" : group === "cameras" ? "camera" : "space"}_group`)}</h3>
-              {builtins.map(mode => <button key={mode} type="button" className={`choiceItem${renderMode === mode ? " isSelected" : ""}`}
+              {builtins.map(mode => <button key={mode} type="button" aria-current={renderMode === mode ? "true" : undefined} className={`choiceItem${renderMode === mode ? " isSelected" : ""}`}
                 onClick={() => { setRenderMode(mode); setIsRenderModalOpen(false); }}>
-                <span className="choiceTitle">{t(mode === "geographic" ? "core.map.map" : `core.ui.render_modal.option_${mode.replace("-", "_")}.title`)}</span>
+                <span className="choiceTitle">{renderMode === mode && <Icon name="check" />} {t(mode === "geographic" ? "core.map.map" : `core.ui.render_modal.option_${mode.replace("-", "_")}.title`)}</span>
                 <span className="choiceDesc">{t(mode === "geographic" ? "core.map.render_description" : `core.ui.render_modal.option_${mode.replace("-", "_")}.desc`)}</span>
               </button>)}
               {views.map(view => {
                 const availability = view.availability?.({ elements });
                 return <div key={view.id} className="renderViewOption">
-                  <button type="button" className={`choiceItem${renderMode === view.id ? " isSelected" : ""}`} disabled={availability?.available === false}
+                  <button type="button" aria-current={renderMode === view.id ? "true" : undefined} className={`choiceItem${renderMode === view.id ? " isSelected" : ""}`} disabled={availability?.available === false}
                     onClick={() => { setRenderMode(view.id); setIsRenderModalOpen(false); }}>
-                    <span className="choiceTitle">{renderViewText(view.name, view.id)}</span>
+                    <span className="choiceTitle">{renderMode === view.id && <Icon name="check" />} {renderViewText(view.name, view.id)}</span>
                     <span className="choiceDesc">{renderViewText(view.description, "")}</span>
                   </button>
                   {availability && <div className="renderViewAvailability"><p className="muted">{renderViewText(availability.reason, "")}</p>

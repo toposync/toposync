@@ -22,7 +22,6 @@ import {
   climateFlowFromLiveState,
   domainFromEntityId,
   isBooleanStateDomain,
-  isToggleDomain,
   readHomeAssistantSpecialView,
   readHomeAssistantViewMode,
 } from "../domain";
@@ -43,7 +42,14 @@ import {
   readRecord,
   readString,
 } from "../parsing";
-import { getHomeAssistantLiveState, applyHomeAssistantAction, subscribeToHomeAssistantLive, watchHomeAssistantLiveStates } from "../liveStates";
+import {
+  canToggleHomeAssistantEntity,
+  getHomeAssistantLiveState,
+  homeAssistantActionStatus,
+  subscribeToHomeAssistantLive,
+  toggleHomeAssistantEntity,
+  watchHomeAssistantLiveStates,
+} from "../liveStates";
 import { HomeAssistantAction } from "../ui/HomeAssistantAction";
 import { HomeAssistantEditor } from "../ui/HomeAssistantEditor";
 
@@ -128,8 +134,8 @@ export function createHomeAssistantElementType(i18n: HostI18n): ElementType {
     getMain2DMarker: ({ element }) => {
       const props = readRecord(element.props);
       const icon = sanitizeFontAwesomeIconName(readString(props.icon, "house")) || "house";
-      const items = readHomeAssistantItemRefs(props.items);
-      const { serverId: _serverId, entityId, state, domain } = primaryLiveStateForProps(props);
+      const { serverId, entityId, state, domain } = primaryLiveStateForProps(props);
+      const pending = homeAssistantActionStatus(serverId, entityId) === "pending";
       const hasBooleanState = entityId ? isBooleanStateDomain(domain) : false;
       const boolState = entityId ? boolStateForDomain(domain, state) : null;
       return {
@@ -138,7 +144,8 @@ export function createHomeAssistantElementType(i18n: HostI18n): ElementType {
         z: element.position.z,
         title: element.name || entityId || "Home Assistant",
         subtitle: element.name && entityId && entityId !== element.name ? entityId : "",
-        icon,
+        icon: pending ? "spinner" : icon,
+        hasPrimaryAction: canToggleHomeAssistantEntity(serverId, entityId),
         state: hasBooleanState ? (boolState === true ? "on" : boolState === false ? "off" : "unknown") : "neutral",
         className: "main2dHomeAssistantMarker",
       };
@@ -215,21 +222,9 @@ export function createHomeAssistantElementType(i18n: HostI18n): ElementType {
 
       return [];
     },
-    primaryAction: async ({ element, api }) => {
+    primaryAction: ({ element, api }) => {
       const props = readRecord(element.props);
-      const serverId = readString(props.server_id).trim();
-      const entityId = resolvePrimaryEntityId(props);
-      if (!serverId || !entityId) return false;
-      const domain = domainFromEntityId(entityId);
-      if (!isToggleDomain(domain) || getHomeAssistantLiveState(serverId, entityId)?.toposync?.status !== "current") return false;
-
-      const started = performance.now();
-      const res = await api.emitEvent("home_assistant.primary_action_requested", {
-        server_id: serverId,
-        entity_id: entityId,
-      });
-      applyHomeAssistantAction(serverId, entityId, res, started);
-      return true;
+      return toggleHomeAssistantEntity(api, readString(props.server_id).trim(), resolvePrimaryEntityId(props));
     },
     create3D: ({ THREE, view, requestRender }, element) => {
       function getIconGeometry(iconName: string): { geometry: any; scale: number; key: string } {

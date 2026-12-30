@@ -1,5 +1,5 @@
 const { test, expect } = require("@playwright/test");
-const { compositionFixture } = require("./fixtures/composition");
+const { compositionFixture, deferred } = require("./fixtures/composition");
 
 const id = "light.fixture";
 function reading(state, sequence, generation = 1, valid = 1500, status = "current") {
@@ -126,4 +126,104 @@ test("speech keeps selections and draft through speaker expiry and recovery", as
   await expect(text).toHaveValue("Edited locally");
   expect(fixture.saves).toEqual([]);
   expect(fixture.unexpected).toEqual([]);
+});
+
+test.describe("Home Assistant action on mobile", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("shortcut and reopened details share one toggle until confirmation", async ({ page }) => {
+    const { composition, writes, unexpectedWrites } = await compositionFixture(page, { locale: "pt-BR", renderMode: "vector2d" });
+    composition.elements = [{
+      id: "lamp", type: "com.toposync.home_assistant.item", name: "Abajur",
+      position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 },
+      props: { server_id: "local", items: [{ kind: "entity", id }], primary_entity_id: id },
+    }];
+    await page.route("**/api/extensions", route => route.continue());
+    await page.route("**/api/home_assistant/local/stream?**", route => route.fulfill({ status: 204 }));
+    let current = reading("on", 1, 1, 30000);
+    await page.route("**/api/home_assistant/local/states", route => route.fulfill({ json: { [id]: current } }));
+    const actions = [];
+    const finish = deferred();
+    await page.route("**/api/events/home_assistant.primary_action_requested", async route => {
+      actions.push(route.request().postDataJSON().payload);
+      if (actions.length === 1) {
+        await new Promise(resolve => setTimeout(resolve, 1600));
+        return route.fulfill({ status: 503, json: {} });
+      }
+      await finish.promise;
+      current = reading("off", 3, 1, 30000);
+      return route.fulfill({ json: { result: { live_state: current } } });
+    });
+
+    await page.goto("/");
+    const marker = page.locator(".main2dHomeAssistantMarker");
+    const toggle = page.getByRole("button", { name: "Alternar", exact: true });
+    const alert = page.getByRole("alert").filter({ hasText: "Não foi possível confirmar o estado" });
+    await expect(marker).toHaveClass(/isOn/);
+    await marker.tap();
+    await page.waitForTimeout(290);
+    await marker.tap();
+    await expect(alert).toBeVisible();
+    await expect(toggle).toBeDisabled();
+    await expect(page.getByText(/Aguardando nova leitura/)).toBeVisible();
+    expect(actions).toEqual([{ server_id: "local", entity_id: id }]);
+
+    // A newer observation, even with the same value, permits an explicit retry.
+    current = reading("on", 2, 1, 30000);
+    await expect(toggle).toBeEnabled();
+    await toggle.tap();
+    await expect(toggle).toHaveAttribute("aria-busy", "true");
+    await page.keyboard.press("Escape");
+    await expect(toggle).toHaveCount(0);
+    await marker.dblclick();
+    await expect(toggle).toBeDisabled();
+    await expect(page.getByText(/Enviando comando/)).toBeVisible();
+    await page.keyboard.press("Escape");
+    // A tap started while pending must not become a toggle when the reply arrives.
+    await marker.tap();
+    finish.resolve();
+    await expect(marker).toHaveClass(/isOff/);
+    await expect(toggle).toBeEnabled();
+    await expect(alert).toHaveCount(0);
+    expect(actions).toHaveLength(2);
+    expect(writes).toEqual([]);
+    expect(unexpectedWrites).toEqual([]);
+  });
+
+  test("a denied command remains disabled when the only subscriber reopens", async ({ page }) => {
+    const { composition } = await compositionFixture(page, { renderMode: "vector2d" });
+    // A device with no primary entity subscribes only while its details are visible.
+    composition.elements = [{
+      id: "lamp", type: "com.toposync.home_assistant.item", name: "Lamp",
+      position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 },
+      props: { server_id: "local", items: [{ kind: "device", id: "fixture" }] },
+    }];
+    await page.route("**/api/extensions", route => route.continue());
+    await page.route("**/api/home_assistant/local/registry", route => route.fulfill({ json: { device_entities: { fixture: [id] } } }));
+    await page.route("**/api/home_assistant/local/stream?**", route => route.fulfill({ status: 204 }));
+    let sequence = 0;
+    await page.route("**/api/home_assistant/local/states", route =>
+      route.fulfill({ json: { [id]: reading("on", ++sequence) } }));
+    let commands = 0;
+    await page.route("**/api/events/home_assistant.primary_action_requested", route => {
+      commands++;
+      return route.fulfill({ status: 403, json: { detail: "Permission denied" } });
+    });
+
+    await page.goto("/");
+    const marker = page.locator(".main2dHomeAssistantMarker");
+    const toggle = page.getByRole("button", { name: "Toggle", exact: true });
+    const denied = page.getByRole("alert").filter({ hasText: "Permission denied" });
+    await marker.tap();
+    await toggle.tap();
+    await expect(denied).toBeVisible();
+    await expect(toggle).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(toggle).toHaveCount(0);
+    await marker.tap();
+    await expect(page.getByText(/• On/)).toBeVisible();
+    await expect(denied).toBeVisible();
+    await expect(toggle).toBeDisabled();
+    expect(commands).toBe(1);
+  });
 });

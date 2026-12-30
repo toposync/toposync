@@ -1,4 +1,4 @@
-import { mergeElement } from "./compositionGeometry";
+import { mergeElement, resolveInitialViewArea } from "./compositionGeometry";
 import { CompositionHistory } from "./compositionHistory";
 import { Icon } from "./Icon";
 import { CompositionSession, FirstSpaceConflict } from "./compositionSession";
@@ -478,6 +478,16 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
   );
   useEffect(session.connect, [session]);
   const activeCompositionId = composition.id;
+  // A new item can become active automatically. Only a user selection should override the saved area.
+  const [requestedFrame, setRequestedFrame] = useState<{ compositionId: string; notificationId: string } | null>(null);
+  const hasRequestedFrame = requestedFrame?.compositionId === activeCompositionId && requestedFrame.notificationId === activeNotificationId;
+  useEffect(() => {
+    if (requestedFrame && !hasRequestedFrame) setRequestedFrame(null);
+  }, [requestedFrame, hasRequestedFrame]);
+  const initialViewArea = useMemo(
+    () => resolveInitialViewArea(composition.meta?.initial_view_area_id, composition.elements, elementTypesById),
+    [composition.meta?.initial_view_area_id, composition.elements, elementTypesById],
+  );
   // Derive labels only for the views. Changing language must never schedule a composition save.
   const compositionLabel = compositionDisplayName(composition, locale);
   const compositionLabels = useMemo(() => compositions.map(item => ({
@@ -1283,13 +1293,31 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     [elementTypesById, drawingHistory, generation, session],
   );
 
+  const setInitialViewArea = useCallback((id: string | null) => {
+    if (!canEditComposition || !session.canEdit(generation)) return;
+    const current = session.current;
+    if (id && !resolveInitialViewArea(id, current.elements, elementTypesById)) return;
+    const meta = { ...current.meta };
+    if (id) meta.initial_view_area_id = id;
+    else delete meta.initial_view_area_id;
+    drawingHistory.record(current);
+    session.edit({ ...current, meta });
+  }, [canEditComposition, drawingHistory, elementTypesById, generation, session]);
+
   const changeElements = useCallback((change: (elements: CompositionElement[]) => CompositionElement[]) => {
     if (!session.canEdit(generation)) return;
     const current = session.current;
     const elements = change(current.elements);
     if (elements === current.elements) return;
     drawingHistory.record(current);
-    session.edit({ ...current, elements });
+    const initialId = current.meta?.initial_view_area_id;
+    if (initialId && elements.length < current.elements.length && !elements.some(element => element.id === initialId)) {
+      const meta = { ...current.meta };
+      delete meta.initial_view_area_id;
+      session.edit({ ...current, elements, meta });
+    } else {
+      session.edit({ ...current, elements });
+    }
   }, [drawingHistory, generation, session]);
 
   const updateElement = useCallback((elementId: string, patch: CompositionElementPatch) => {
@@ -1383,9 +1411,10 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
   const selectNotification = useCallback((notificationId: string) => {
     setHistorySource(previous => previous?.id === notificationId ? previous : null);
     setActiveNotificationId(notificationId);
+    setRequestedFrame({ compositionId: session.current.id, notificationId });
     hasManualNotificationSelectionRef.current = true;
     lastUserInteractionTsRef.current = Date.now();
-  }, []);
+  }, [session]);
 
   const openHistoryNotification = useCallback(async (id: string) => {
     const notification = await getNotification(id);
@@ -1649,6 +1678,8 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
           </button>)}
           compositionName={compositionLabel}
           georeference={composition.meta?.georeference}
+          initialViewBounds={initialViewArea?.bounds}
+          autoFrameNotification={!initialViewArea || hasRequestedFrame || Boolean(scopedHistory)}
           compositions={compositionLabels}
           activeCompositionId={activeCompositionId}
           compositionLoaded={compositionLoaded}
@@ -1729,6 +1760,8 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
             activeNotification={activeNotification}
             notificationRenderers={notificationRenderers}
             georeference={composition.meta?.georeference}
+            initialViewArea={initialViewArea?.element}
+            onSetInitialViewArea={canEditComposition ? setInitialViewArea : undefined}
             compositionSession={generation}
             transitionPending={transitionPending || saveState === "uncertain"}
             onSaveGeoreference={(georeference, expected) => session.patchPosition(georeference, expected, drawingHistory.record)}

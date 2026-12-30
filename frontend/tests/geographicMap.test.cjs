@@ -51,6 +51,23 @@ test("canvas vertices, markers and inverse clicks share exact geographic project
   assert.ok(projection.projectGeographicPoint(map, reference, { x: 0.1, z: 0 }).distanceTo(projection.projectGeographicPoint(map, reference, { x: 0, z: 0 })) > 1);
 });
 
+test("initial area uses all four rotated corners, without the origin or a discontinuity at the dateline", () => {
+  const ref = { ...reference, rotationDegrees: 37, scale: 1.2, longitude: 179.9999 };
+  const area = { minX: 100, maxX: 112, minZ: -6, maxZ: 6 };
+  const corners = projection.projectAreaCorners(area, ref);
+  assert.equal(corners.length, 4);
+  for (const [lat, lng] of corners) {
+    assert.ok(lng > 180 && lng < 180.01);
+    const point = geometry.geographicToLocal({ lat, lng: lng - 360 }, ref);
+    assert.ok(Math.abs(Math.abs(point.x - 106) - 6) < 1e-6);
+    assert.ok(Math.abs(Math.abs(point.z) - 6) < 1e-6);
+  }
+  assert.equal(new Set(corners.map(corner => corner.join(","))).size, 4);
+  for (const maxX of [100, NaN, 18000]) {
+    assert.equal(projection.projectAreaCorners({ ...area, maxX }, ref), null);
+  }
+});
+
 test("invalid trail positions split segments instead of bridging missing evidence", () => {
   const map = mapAt(reference.latitude, reference.longitude, 22);
   const segments = projection.geographicTrail(reference, [{ x: 0, z: 0 }, { x: 1, z: 0 }, { x: NaN, z: 0 }, { x: 3, z: 0 }, { x: 4, z: 0 }])

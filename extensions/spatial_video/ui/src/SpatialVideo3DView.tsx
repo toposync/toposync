@@ -1,3 +1,5 @@
+import { fitCameraAngledOverview, initialOverviewBounds, updateOverviewDepth } from "../../../../frontend/shared/overview3d";
+import { useSpatialFraming, SpatialProjectionStatus } from "./spatialFraming";
 import type { HostI18n } from "@toposync/plugin-api";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
@@ -41,7 +43,6 @@ type StatusAdornment = {
 
 const ELEMENT_ID = "__toposyncSpatialVideoElementId";
 const MAX_PIXEL_RATIO = 2;
-const AUTO_FIT_GRACE_MS = 3500;
 const STATUS_ADORNMENT_ID = "__toposyncSpatialVideoStatusAdornment";
 
 function expandBoundsByObject(target: THREE.Box3, root: THREE.Object3D, includeInvisible = false): boolean {
@@ -85,7 +86,9 @@ function expandBoundsByObject(target: THREE.Box3, root: THREE.Object3D, includeI
   return added;
 }
 
-function computeSpatialBounds(tracked: Map<string, TrackedElement>, projections: Map<string, ProjectionEntry>): THREE.Box3 | null {
+function computeSpatialBounds(
+  tracked: Map<string, TrackedElement>, projections: Map<string, ProjectionEntry>, ground?: THREE.Object3D,
+): THREE.Box3 | null {
   const out = new THREE.Box3();
   out.makeEmpty();
   let hasAny = false;
@@ -100,86 +103,11 @@ function computeSpatialBounds(tracked: Map<string, TrackedElement>, projections:
     if (expandBoundsByObject(out, entry.mesh, true)) hasAny = true;
   }
 
-  return hasAny ? out : null;
-}
-
-function fitCameraAngledOverview(camera: THREE.PerspectiveCamera, controls: OrbitControls, bounds: THREE.Box3): void {
-  const paddedBounds = bounds.clone();
-  const size = new THREE.Vector3();
-  paddedBounds.getSize(size);
-
-  const padXZ = Math.max(0.35, Math.max(size.x, size.z) * 0.08);
-  const padY = Math.max(0.08, size.y * 0.04);
-  paddedBounds.expandByVector(new THREE.Vector3(padXZ, padY, padXZ));
-
-  const center = new THREE.Vector3();
-  paddedBounds.getCenter(center);
-  paddedBounds.getSize(size);
-
-  const targetY = paddedBounds.min.y + Math.min(0.4, size.y * 0.12);
-  const target = new THREE.Vector3(center.x, targetY, center.z);
-  const polar = 0.68;
-  const azimuth = Math.PI * 0.25;
-  const direction = new THREE.Vector3().setFromSpherical(new THREE.Spherical(1, polar, azimuth));
-
-  const corners: THREE.Vector3[] = Array.from({ length: 8 }, () => new THREE.Vector3());
-  const min = paddedBounds.min;
-  const max = paddedBounds.max;
-  corners[0].set(min.x, min.y, min.z);
-  corners[1].set(min.x, min.y, max.z);
-  corners[2].set(min.x, max.y, min.z);
-  corners[3].set(min.x, max.y, max.z);
-  corners[4].set(max.x, min.y, min.z);
-  corners[5].set(max.x, min.y, max.z);
-  corners[6].set(max.x, max.y, min.z);
-  corners[7].set(max.x, max.y, max.z);
-
-  const projected = new THREE.Vector3();
-  const margin = 0.92;
-  const vFov = THREE.MathUtils.degToRad(camera.fov);
-  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
-  const minFov = Math.max(0.001, Math.min(vFov, hFov));
-
-  let maxRadius = 0;
-  for (const corner of corners) maxRadius = Math.max(maxRadius, corner.distanceTo(target));
-  let high = maxRadius > 0 ? maxRadius / Math.sin(minFov / 2) : 2;
-  if (!Number.isFinite(high) || high <= 0) high = 2;
-  high *= 1.15;
-
-  const fits = (distance: number) => {
-    // A narrow viewport can require a distance beyond the initial far plane.
-    // Keep depth clipping from making an otherwise valid fit look too close.
-    if (camera.far < distance + maxRadius) {
-      camera.far = (distance + maxRadius) * 1.1;
-      camera.updateProjectionMatrix();
-    }
-    camera.position.copy(target).addScaledVector(direction, distance);
-    camera.lookAt(target);
-    camera.updateMatrixWorld(true);
-    for (const corner of corners) {
-      projected.copy(corner).project(camera);
-      if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y) || !Number.isFinite(projected.z)) return false;
-      if (Math.abs(projected.x) > margin || Math.abs(projected.y) > margin) return false;
-      if (projected.z < -1 || projected.z > 1) return false;
-    }
-    return true;
-  };
-
-  while (!fits(high) && high < 2000) high *= 1.25;
-  let low = 0;
-  for (let i = 0; i < 22; i += 1) {
-    const mid = (low + high) / 2;
-    if (fits(mid)) high = mid;
-    else low = mid;
+  if (ground) {
+    ground.updateWorldMatrix(true, true);
+    if (expandBoundsByObject(out, ground)) hasAny = true;
   }
-
-  const distance = high * 1.03;
-  controls.target.copy(target);
-  camera.position.copy(target).addScaledVector(direction, distance);
-  camera.lookAt(target);
-  controls.maxDistance = Math.max(controls.maxDistance, distance * 4);
-  controls.minDistance = Math.min(controls.minDistance, Math.max(0.15, distance * 0.06));
-  controls.update();
+  return hasAny ? out : null;
 }
 
 function findElementId(obj: THREE.Object3D): string | null {
@@ -315,6 +243,8 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
   elements,
   elementTypesById,
   compositionId,
+  initialViewBounds,
+  autoFrameNotification,
   viewSettings,
   activeNotification,
   activeNotificationRenderer,
@@ -342,8 +272,8 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
   const onOpenImageRef = useRef(onOpenImage);
   const renderViewSettingsRef = useRef<ViewSettings>(viewForSpatial3D(viewSettings));
   const lastElementsContextRef = useRef<CompositionElement[] | null>(null);
-  const userInteractedWithCameraRef = useRef(false);
-  const autoFitUntilRef = useRef(Date.now() + AUTO_FIT_GRACE_MS);
+  const extent = useRef<THREE.Box3 | null>(null);
+  const extentDirty = useRef(false);
   const compositionIdRef = useRef(compositionId);
   const onElementActivatedRef = useRef(onElementActivated);
   const elementTypesByIdRef = useRef(elementTypesById);
@@ -363,8 +293,18 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
     needsRenderRef.current = true;
   }, []);
 
+  const geometryChanged = useCallback(() => {
+    extentDirty.current = true;
+    requestRender();
+  }, [requestRender]);
+
   // React updates and asynchronous extension geometry invalidate the same scene.
   useEffect(requestRender);
+  const evidence = notificationOverlayCompositionIdRef.current === compositionId &&
+    notificationOverlayNotificationIdRef.current === activeNotification?.id
+      ? notificationOverlayRef.current?.bounds?.() : null;
+  const { frame, frameRef, interact, controls: framingControls } = useSpatialFraming(i18n,
+    compositionId, initialViewBounds, autoFrameNotification === false ? undefined : activeNotification?.id, evidence);
 
   function syncNotificationOverlay(): void {
     const overlay = notificationOverlayRef.current;
@@ -425,7 +365,7 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
           view: renderViewSettingsRef.current,
           elements,
           compositionId: currentCompositionId ?? undefined,
-          requestRender,
+          requestRender: bumpVersion,
         },
         notification,
         actions,
@@ -463,18 +403,29 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
     const camera = cameraRef.current;
     const controls = controlsRef.current;
     if (!camera || !controls) return;
-    if (!force && (userInteractedWithCameraRef.current || Date.now() > autoFitUntilRef.current)) return;
-    const bounds = computeSpatialBounds(trackedRef.current, projectionEntriesRef.current);
-    if (!bounds) return;
-    fitCameraAngledOverview(camera, controls, bounds);
-  }, []);
+    const bounds = computeSpatialBounds(trackedRef.current, projectionEntriesRef.current,
+      sceneRef.current?.children.find(child => child.name === "saved-panorama-mappings"));
+    const changed = bounds ? !extent.current?.equals(bounds) : !!extent.current;
+    extent.current = bounds;
+    extentDirty.current = false;
+    const target = initialOverviewBounds(frameRef.current.bounds, renderViewSettingsRef.current.wallHeight) ?? bounds;
+    if (!target) return;
+    if (frameRef.current.mode !== "manual" && (force || (changed && !frameRef.current.bounds))) {
+      fitCameraAngledOverview(camera, controls, target, bounds);
+    } else if (force || changed) {
+      updateOverviewDepth(camera, bounds, new THREE.Vector3(), controls);
+    }
+    requestRender();
+  }, [frameRef, requestRender]);
 
   useEffect(() => {
     compositionIdRef.current = compositionId;
-    userInteractedWithCameraRef.current = false;
-    autoFitUntilRef.current = Date.now() + AUTO_FIT_GRACE_MS;
     syncNotificationOverlay();
   }, [compositionId]);
+
+  useEffect(() => {
+    if (frame.mode !== "manual") fitContentIfAllowed(true);
+  }, [frame, fitContentIfAllowed, viewSettings.wallHeight]);
 
   useEffect(() => {
     onElementActivatedRef.current = onElementActivated;
@@ -555,11 +506,18 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
     markerGroupRef.current = markerGroup;
     syncNotificationOverlay();
 
-    const handleControlsStart = () => {
-      userInteractedWithCameraRef.current = true;
-      autoFitUntilRef.current = 0;
+    const scratch = new THREE.Vector3();
+    let navigating = false;
+    const handleControlsStart = () => { navigating = true; };
+    const handleControlsEnd = () => { navigating = false; };
+    const handleControlsChange = () => {
+      if (navigating) interact();
+      updateOverviewDepth(camera, extent.current, scratch, controls);
+      requestRender();
     };
     controls.addEventListener("start", handleControlsStart);
+    controls.addEventListener("end", handleControlsEnd);
+    controls.addEventListener("change", handleControlsChange);
 
     const resize = () => {
       const width = Math.max(1, container.clientWidth);
@@ -568,7 +526,7 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
       labelRenderer.setSize(width, height);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
-      fitContentIfAllowed();
+      fitContentIfAllowed(true);
       requestRender();
     };
     const observer = new ResizeObserver(resize);
@@ -613,34 +571,56 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
       }
     };
 
+    // CSS2D markers are siblings of the canvas. A second touch on either
+    // surface disqualifies both a native marker click and a canvas pick.
+    let markerTap = false;
+    const cancelTap = () => { pointerDown = null; markerTap = false; };
+    const handlePointerMove = (event: PointerEvent) => {
+      if (pointerDown && Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > 6) cancelTap();
+    };
     const handlePointerDown = (event: PointerEvent) => {
+      cancelTap();
+      if (!event.isPrimary || event.button !== 0) return;
       pointerDown = {
         x: event.clientX,
         y: event.clientY,
-        id: onElementActivatedRef.current ? pickElementId(event.clientX, event.clientY) : null,
+        id: event.target === renderer.domElement && onElementActivatedRef.current ? pickElementId(event.clientX, event.clientY) : null,
       };
     };
     const handlePointerUp = (event: PointerEvent) => {
       const down = pointerDown;
       pointerDown = null;
-      if (!down) return;
+      if (!down || !event.isPrimary) return;
       const dx = event.clientX - down.x;
       const dy = event.clientY - down.y;
       if (dx * dx + dy * dy > 36) return;
+      if (event.target !== renderer.domElement) {
+        markerTap = true;
+        return;
+      }
       if (tryHandleNotificationOverlay(event.clientX, event.clientY)) return;
       if (!down.id) return;
       const id = pickElementId(event.clientX, event.clientY);
       if (!id || id !== down.id) return;
       onElementActivatedRef.current?.(id, "click");
     };
+    const guardMarker = (event: MouseEvent) => {
+      if (event.detail && !markerTap && event.target instanceof Element && event.target.closest(".spatialVideo3dMarker")) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
     const handleContextMenu = (event: MouseEvent) => event.preventDefault();
-    renderer.domElement.addEventListener("pointerdown", handlePointerDown);
-    renderer.domElement.addEventListener("pointerup", handlePointerUp);
-    renderer.domElement.addEventListener("pointercancel", handlePointerUp);
+    container.addEventListener("click", guardMarker, true);
+    container.addEventListener("pointerdown", handlePointerDown, true);
+    container.addEventListener("pointerup", handlePointerUp, true);
+    container.addEventListener("pointermove", handlePointerMove, true);
+    container.addEventListener("pointercancel", cancelTap, true);
     renderer.domElement.addEventListener("contextmenu", handleContextMenu);
 
     let raf = 0;
     let lastFrameTs = 0;
+    let lastExtentCheck = 0;
     const renderedTextures = new WeakMap<THREE.Texture, number | string>();
     const frame = (ts: number) => {
       raf = requestAnimationFrame(frame);
@@ -650,6 +630,10 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
       }
       const dt = lastFrameTs ? Math.min((ts - lastFrameTs) / 1000, 0.05) : 0;
       lastFrameTs = ts;
+      if (extentDirty.current && ts - lastExtentCheck >= 250) {
+        lastExtentCheck = ts;
+        fitContentIfAllowed();
+      }
       let shouldRender = needsRenderRef.current;
       needsRenderRef.current = false;
       const pulse = 0.65 + 0.35 * Math.sin(ts * 0.006);
@@ -705,10 +689,14 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
       document.removeEventListener("visibilitychange", requestRender);
       observer.disconnect();
       controls.removeEventListener("start", handleControlsStart);
+      controls.removeEventListener("end", handleControlsEnd);
+      controls.removeEventListener("change", handleControlsChange);
       controls.dispose();
-      renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
-      renderer.domElement.removeEventListener("pointerup", handlePointerUp);
-      renderer.domElement.removeEventListener("pointercancel", handlePointerUp);
+      container.removeEventListener("pointerdown", handlePointerDown, true);
+      container.removeEventListener("pointerup", handlePointerUp, true);
+      container.removeEventListener("pointermove", handlePointerMove, true);
+      container.removeEventListener("pointercancel", cancelTap, true);
+      container.removeEventListener("click", guardMarker, true);
       renderer.domElement.removeEventListener("contextmenu", handleContextMenu);
 
       for (const label of markerObjectsRef.current) {
@@ -748,9 +736,9 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
       projectionGroupRef.current = null;
       markerGroupRef.current = null;
     };
-  }, [fitContentIfAllowed, requestRender]);
+  }, [fitContentIfAllowed, interact, requestRender]);
 
-  const panoramaLayer = usePanoramaGroundLayer(sceneRef, elements, elementTypesById, requestRender);
+  const panoramaLayer = usePanoramaGroundLayer(sceneRef, elements, elementTypesById, geometryChanged);
 
   useEffect(() => {
     const scene = sceneRef.current;
@@ -803,7 +791,7 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
               view: renderViewSettingsRef.current,
               elements,
               compositionId: compositionIdRef.current,
-              requestRender,
+              requestRender: geometryChanged,
             },
             element,
           );
@@ -857,6 +845,7 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
     elements,
     elementTypesById,
     renderViewKey,
+    geometryChanged,
     fitContentIfAllowed,
   ]);
 
@@ -992,14 +981,8 @@ export function SpatialVideo3DView({ i18n, onConfigureElement,
       className="viewportRoot"
       style={{ position: "relative", overflow: "hidden", background: "var(--color-canvas2d-background)" }}
     >
-      <style>
-        {`
-          @keyframes spatialVideoMarkerSpin {
-            to { transform: rotate(360deg); }
-          }
-        `}
-      </style>
-      {panoramaLayer.ready > 0 ? <span role="status" data-testid="panorama-ground-status" style={{ position: "absolute", bottom: 12, left: 12, padding: "6px 10px", background: "var(--color-surface-solid)", color: "var(--color-text-primary)", borderRadius: 8, pointerEvents: "none" }}>{i18n.t("ext.spatial_video.saved_count", { count: panoramaLayer.ready })}</span> : null}
+      {framingControls}
+      <SpatialProjectionStatus count={panoramaLayer.ready} i18n={i18n} />
       <SpatialVideoCompatibilityNotice
         loading={liveViewsLoading || panoramaLayer.loading}
         error={liveViewsError}

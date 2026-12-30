@@ -2,10 +2,14 @@ import React, { useEffect, useMemo, useState } from "react";
 
 import type { CompositionElement, CompositionElementPatch, HostI18n, ToposyncHost } from "@toposync/plugin-api";
 
-import { domainFromEntityId, isToggleDomain } from "../domain";
 import { readHomeAssistantItemRefs, readRecord, readString } from "../parsing";
 import { fetchHomeAssistantRegistry } from "../api/homeAssistantApi";
-import { applyHomeAssistantAction, useHomeAssistantLiveStates } from "../liveStates";
+import {
+  canToggleHomeAssistantEntity,
+  homeAssistantActionStatus,
+  toggleHomeAssistantEntity,
+  useHomeAssistantLiveStates,
+} from "../liveStates";
 import type { HomeAssistantRegistryResponse } from "../types";
 
 type HomeAssistantActionProps = {
@@ -27,7 +31,6 @@ export function HomeAssistantAction({
   const serverId = readString(props.server_id).trim();
   const items = useMemo(() => readHomeAssistantItemRefs(props.items), [props.items]);
   const [registry, setRegistry] = useState<HomeAssistantRegistryResponse | null>(null);
-  const [busyEntityId, setBusyEntityId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const selectedEntityIds = useMemo(() => {
@@ -63,31 +66,13 @@ export function HomeAssistantAction({
 
   const states = useHomeAssistantLiveStates(serverId, selectedEntityIds);
 
-  async function toggle(entityId: string) {
-    if (!serverId) return;
-    setBusyEntityId(entityId);
-    setErrorMessage(null);
-    try {
-      const started = performance.now();
-      const res = await api.emitEvent("home_assistant.primary_action_requested", {
-        server_id: serverId,
-        entity_id: entityId,
-      });
-      applyHomeAssistantAction(serverId, entityId, res, started);
-    } catch (e) {
-      setErrorMessage(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyEntityId(null);
-    }
-  }
-
   const entityRows = useMemo(() => {
     return selectedEntityIds.map((entityId) => {
       const st = states[entityId] ?? null;
       const state = typeof st?.state === "string" ? st.state : null;
-      const domain = domainFromEntityId(entityId);
       const meta = st?.toposync;
-      const canToggle = isToggleDomain(domain) && meta?.status === "current";
+      const action = homeAssistantActionStatus(serverId, entityId);
+      const canToggle = canToggleHomeAssistantEntity(serverId, entityId);
       const display = meta?.status === "current"
         ? (state === "on" || state === "off" ? t("ext.home_assistant.action." + state) : state)
         : meta?.status === "removed" ? t("ext.home_assistant.action.removed")
@@ -99,7 +84,9 @@ export function HomeAssistantAction({
         items.find((i) => i.kind === "entity" && i.id === entityId)?.name ||
         entityId;
 
-      return { entityId, label, state: display, canToggle };
+      const feedback = action === "pending" ? t("ext.home_assistant.action.pending")
+        : action === "checking" && meta?.status === "current" ? t("ext.home_assistant.action.checking") : display;
+      return { entityId, label, state: feedback, canToggle, action };
     });
   }, [items, selectedEntityIds, states, t]);
 
@@ -128,16 +115,20 @@ export function HomeAssistantAction({
                     {row.entityId}
                     {row.state ? ` • ${row.state}` : ""}
                   </div>
+                  {row.action && row.action !== "pending" ? (
+                    <div role="alert">{t(row.action === "denied" ? "ext.home_assistant.action.denied" : "ext.home_assistant.action.unconfirmed")}</div>
+                  ) : null}
                 </div>
                 <button
                   className="iconButton iconButtonPrimary"
                   type="button"
-                  disabled={!row.canToggle || busyEntityId !== null}
+                  disabled={!row.canToggle}
+                  aria-busy={row.action === "pending"}
                   aria-label={t("ext.home_assistant.action.toggle")}
-                  onClick={() => toggle(row.entityId)}
+                  onClick={() => void toggleHomeAssistantEntity(api, serverId, row.entityId)}
                 >
                   <i
-                    className={["fa-solid", busyEntityId === row.entityId ? "fa-spinner" : "fa-power-off"].join(" ")}
+                    className={["fa-solid", row.action === "pending" ? "fa-spinner fa-spin" : "fa-power-off"].join(" ")}
                     aria-hidden="true"
                   />
                 </button>

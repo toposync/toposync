@@ -1,9 +1,11 @@
+import { useMain2DViewport } from "./useMain2DViewport";
+import { Main2DMarkers } from "./Main2DMarkers";
 import { effectTargetsFor } from "./effectTargets";
-import { useViewportWheel } from "../../../shared/main2d/useViewportWheel";
 import { LivePositionMarkers } from "../automatic/LivePositions";
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
+  BoundsXZ,
   CompositionElement,
   ElementType,
   Main2DMarker,
@@ -13,21 +15,15 @@ import type {
 
 import { useRenderManifest } from "./useRenderManifest";
 import { i18n } from "../../util/i18n";
-import { NotificationFraming, fitNotificationPoints, pinPoints } from "../notifications/notificationFraming";
 import { Notification2DPinView } from "../notifications/Notification2DPinView";
-import { Icon } from "../Icon";
-import { Modal } from "../Modal";
 import {
   clamp,
-  clusterMain2DMarkers,
-  computeFitTransform,
   computeMain2DVectorViewBox,
   computeMain2DBounds,
   orderElementsForMain2D,
   padBounds,
   projectWorldToStage,
   type Main2DMarkerStage,
-  type ViewTransform,
 } from "./shared";
 import { describeEffects, getOrCreateMain2DEffectManifest } from "./vectorEffectCache";
 
@@ -35,21 +31,19 @@ type Props = {
   elements: CompositionElement[];
   elementTypesById: Record<string, ElementType>;
   compositionId: string;
+  initialViewBounds?: BoundsXZ;
+  autoFrameNotification?: boolean;
   onElementActivated?: (elementId: string, intent?: "click" | "dblclick" | "longpress") => void;
   activeNotification?: Notification | null;
   activeNotificationRenderer?: NotificationRenderer | null;
 };
 
-const MARKER_BUTTON_SIZE_PX = 44;
-const MARKER_CLUSTER_THRESHOLD_PX = MARKER_BUTTON_SIZE_PX * 0.92;
 const STAGE_PX_PER_METER = 96;
-
-function markerKey(marker: Main2DMarker, fallbackElementId: string): string {
-  return marker.id || marker.elementId || fallbackElementId;
-}
 
 export function MainViewportVector2D({
   compositionId,
+  initialViewBounds,
+  autoFrameNotification,
   elements,
   elementTypesById,
   onElementActivated,
@@ -57,49 +51,8 @@ export function MainViewportVector2D({
   activeNotificationRenderer,
 }: Props): React.ReactElement {
   const { t } = i18n.useI18n();
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const notificationFramingRef = useRef(new NotificationFraming());
-  const notificationViewportSizeRef = useRef({ width: 0, height: 0 });
-  notificationFramingRef.current.select(`${compositionId}:${activeNotification?.id ?? ""}`);
-  const fitTransformRef = useRef<ViewTransform>({ scale: 1, x: 0, y: 0 });
-  const isPanningRef = useRef(false);
-  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
-  const clickTimersRef = useRef<Map<string, number>>(new Map());
   const invalidateRafRef = useRef<number | null>(null);
-  const transformRef = useRef<ViewTransform>({ scale: 1, x: 0, y: 0 });
-  const pendingTransformRef = useRef<ViewTransform | null>(null);
-  const transformRafRef = useRef<number | null>(null);
-
-  const [transform, setTransform] = useState<ViewTransform>({ scale: 1, x: 0, y: 0 });
   const [stateVersion, setStateVersion] = useState(0);
-  const [clusterModalMarkers, setClusterModalMarkers] = useState<Main2DMarkerStage[] | null>(null);
-  const [viewportSize, setViewportSize] = useState({ width: 1, height: 1 });
-
-  const flushTransform = useCallback(() => {
-    transformRafRef.current = null;
-    const next = pendingTransformRef.current;
-    pendingTransformRef.current = null;
-    if (!next) return;
-    transformRef.current = next;
-    setTransform(next);
-  }, []);
-
-  const scheduleTransform = useCallback(
-    (updater: (prev: ViewTransform) => ViewTransform) => {
-      const base = pendingTransformRef.current ?? transformRef.current;
-      pendingTransformRef.current = updater(base);
-      if (transformRafRef.current == null) transformRafRef.current = window.requestAnimationFrame(flushTransform);
-    },
-    [flushTransform],
-  );
-
-  const setTransformImmediately = useCallback((next: ViewTransform) => {
-    if (transformRafRef.current != null) window.cancelAnimationFrame(transformRafRef.current);
-    transformRafRef.current = null;
-    pendingTransformRef.current = null;
-    transformRef.current = next;
-    setTransform(next);
-  }, []);
 
   const invalidate = useCallback(() => {
     if (invalidateRafRef.current != null) return;
@@ -112,9 +65,7 @@ export function MainViewportVector2D({
   useEffect(() => {
     return () => {
       if (invalidateRafRef.current != null) window.cancelAnimationFrame(invalidateRafRef.current);
-      if (transformRafRef.current != null) window.cancelAnimationFrame(transformRafRef.current);
       invalidateRafRef.current = null;
-      transformRafRef.current = null;
     };
   }, []);
 
@@ -171,27 +122,10 @@ export function MainViewportVector2D({
 
   const orderedElements = useMemo(() => orderElementsForMain2D(elements, elementTypesById), [elementTypesById, elements]);
 
-  const recomputeFit = useCallback(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const viewportWidth = Math.max(1, container.clientWidth);
-    const viewportHeight = Math.max(1, container.clientHeight);
-    setViewportSize((prev) =>
-      prev.width === viewportWidth && prev.height === viewportHeight ? prev : { width: viewportWidth, height: viewportHeight },
-    );
-    const next = computeFitTransform(viewportWidth, viewportHeight, stageWidth, stageHeight);
-    fitTransformRef.current = next;
-    if (!notificationFramingRef.current.preserveView) setTransformImmediately(next);
-  }, [setTransformImmediately, stageHeight, stageWidth]);
-
-  useLayoutEffect(() => {
-    recomputeFit();
-  }, [recomputeFit]);
-
   const markersStage = useMemo<Main2DMarkerStage[]>(() => {
-    const out = rawMarkers.map(({ elementId, marker }, index) => {
+    const out = rawMarkers.map(({ elementId, marker }) => {
       const stage = projectWorldToStage({ x: marker.x, z: marker.z }, bounds, stageWidth, stageHeight);
-      const id = `${markerKey(marker, elementId)}:${index}`;
+      const id = `${elementId}:${marker.id ?? ""}`;
       return {
         ...marker,
         id,
@@ -203,17 +137,6 @@ export function MainViewportVector2D({
     out.sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
     return out;
   }, [bounds, rawMarkers, stageHeight, stageWidth]);
-
-  const markerEntries = useMemo(
-    () =>
-      clusterMain2DMarkers({
-        markers: markersStage,
-        transform,
-        thresholdPx: MARKER_CLUSTER_THRESHOLD_PX,
-        clusterTitle: (count) => t("core.ui.main2d.cluster.tooltip", { count }, `${count} items`),
-      }),
-    [markersStage, t, transform],
-  );
 
   const effectTargets = useMemo(() => effectTargetsFor(elements, elementTypesById), [elementTypesById, elements, stateVersion]);
 
@@ -232,104 +155,6 @@ export function MainViewportVector2D({
     for (const target of effectTargets) out.set(target.id, clamp(target.opacity ?? 1, 0, 1));
     return out;
   }, [effectTargets]);
-
-  const handleWheel = useCallback(
-    (event: WheelEvent) => {
-      event.preventDefault();
-      notificationFramingRef.current.interact();
-      const container = containerRef.current;
-      if (!container) return;
-
-      const rect = container.getBoundingClientRect();
-      const cursorX = event.clientX - rect.left;
-      const cursorY = event.clientY - rect.top;
-      const zoomSpeed = event.ctrlKey ? 0.0042 : 0.0024;
-      const zoomFactor = Math.exp(-event.deltaY * zoomSpeed);
-
-      scheduleTransform((prev) => {
-        const baseMin = fitTransformRef.current.scale;
-        const minScale = Math.max(0.05, baseMin * 0.5);
-        const maxScale = Math.max(minScale * 1.5, baseMin * 10);
-        const nextScale = clamp(prev.scale * zoomFactor, minScale, maxScale);
-        const stageX = (cursorX - prev.x) / prev.scale;
-        const stageY = (cursorY - prev.y) / prev.scale;
-        return { scale: nextScale, x: cursorX - stageX * nextScale, y: cursorY - stageY * nextScale };
-      });
-    },
-    [scheduleTransform],
-  );
-
-  useViewportWheel(containerRef, handleWheel);
-
-  const handlePointerDown = useCallback((event: React.PointerEvent) => {
-    if (event.button !== 0) return;
-    const container = containerRef.current;
-    if (!container) return;
-    isPanningRef.current = true;
-    lastPointerRef.current = { x: event.clientX, y: event.clientY };
-    try {
-      container.setPointerCapture(event.pointerId);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const stopPanning = useCallback((event: React.PointerEvent) => {
-    const container = containerRef.current;
-    isPanningRef.current = false;
-    lastPointerRef.current = null;
-    if (!container) return;
-    try {
-      container.releasePointerCapture(event.pointerId);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const handlePointerMove = useCallback((event: React.PointerEvent) => {
-    if (!isPanningRef.current) return;
-    notificationFramingRef.current.interact();
-    const last = lastPointerRef.current;
-    if (!last) return;
-    const dx = event.clientX - last.x;
-    const dy = event.clientY - last.y;
-    lastPointerRef.current = { x: event.clientX, y: event.clientY };
-    scheduleTransform((prev) => ({ ...prev, x: prev.x + dx, y: prev.y + dy }));
-  }, [scheduleTransform]);
-
-  useEffect(() => {
-    return () => {
-      for (const timer of clickTimersRef.current.values()) window.clearTimeout(timer);
-      clickTimersRef.current.clear();
-    };
-  }, []);
-
-  const triggerClick = useCallback(
-    (elementId: string) => {
-      if (!onElementActivated) return;
-      const prevTimer = clickTimersRef.current.get(elementId);
-      if (prevTimer) window.clearTimeout(prevTimer);
-      const timer = window.setTimeout(() => {
-        clickTimersRef.current.delete(elementId);
-        onElementActivated(elementId, "click");
-      }, 180);
-      clickTimersRef.current.set(elementId, timer);
-    },
-    [onElementActivated],
-  );
-
-  const triggerDoubleClick = useCallback(
-    (elementId: string) => {
-      if (!onElementActivated) return;
-      const prevTimer = clickTimersRef.current.get(elementId);
-      if (prevTimer) {
-        window.clearTimeout(prevTimer);
-        clickTimersRef.current.delete(elementId);
-      }
-      onElementActivated(elementId, "dblclick");
-    },
-    [onElementActivated],
-  );
 
   const renderFallbackVector = (element: CompositionElement, key: string): React.ReactNode => (
     <g key={key} className="mainVector2dFallback">
@@ -374,6 +199,12 @@ export function MainViewportVector2D({
     };
   }, [notificationOverlay]);
 
+  const { containerRef, transform, viewportSize, gesture, frameNotification, recenter, returnLabel } = useMain2DViewport({
+    compositionId, initialViewBounds, autoFrameNotification, notificationId: activeNotification?.id,
+    notificationOverlay, stateVersion,
+    bounds, stageWidth, stageHeight, maximumZoom: 10,
+  });
+
   const project = (point: { x: number; z: number }) => {
     const stage = projectWorldToStage(point, bounds, stageWidth, stageHeight);
     return { x: transform.x + stage.x * transform.scale, y: transform.y + stage.y * transform.scale };
@@ -389,35 +220,6 @@ export function MainViewportVector2D({
     const trails = (pinData.trails ?? (pinData.trail ? [pinData.trail] : [])).map(segment => segment.map(project));
     return { screenX, screenY, trails, priority: pinData.priority, closed: pinData.closed, image: pinData.image, companions: pinData.companions?.map(item => { const point = project(item); return { screenX: point.x, screenY: point.y, image: item.image }; }) };
   }, [bounds, notificationOverlay, stageHeight, stageWidth, transform, stateVersion]);
-
-  const frameNotification = useCallback((force = false) => {
-    const container = containerRef.current;
-    const pin = notificationOverlay?.pin();
-    const framing = notificationFramingRef.current;
-    if (!container || !pin || !framing.canFit(force)) return;
-    const points = pinPoints(pin).map(point => projectWorldToStage(point, bounds, stageWidth, stageHeight));
-    const next = fitNotificationPoints(container.clientWidth, container.clientHeight,
-      [...points, { x: 0, y: 0 }, { x: stageWidth, y: stageHeight }]);
-    if (!next) return;
-    framing.didFit();
-    fitTransformRef.current = next;
-    setTransformImmediately(next);
-  }, [bounds, notificationOverlay, stageWidth, stageHeight, setTransformImmediately]);
-  useEffect(() => { frameNotification(); }, [frameNotification, stateVersion]);
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const observer = new ResizeObserver(() => {
-      const previous = notificationViewportSizeRef.current;
-      const next = { width: container.clientWidth, height: container.clientHeight };
-      const resized = previous.width !== next.width || previous.height !== next.height;
-      notificationViewportSizeRef.current = next;
-      recomputeFit();
-      if (resized && notificationFramingRef.current.canFitResize) frameNotification(true);
-    });
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [recomputeFit, frameNotification]);
 
   const vectorViewBox = useMemo(() => {
     const viewBox = computeMain2DVectorViewBox({
@@ -437,11 +239,11 @@ export function MainViewportVector2D({
     <div
       className="viewportRoot mainVector2dRoot"
       ref={containerRef}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={stopPanning}
-      onPointerCancel={stopPanning}
+      style={{ touchAction: "none" }}
+      {...gesture}
     >
+      {onElementActivated && <button type="button" className="button viewportRecenter"
+        onClick={recenter}>{t(returnLabel)}</button>}
       <div className="mainVector2dStage">
         <svg
           className="mainVector2dSvg"
@@ -500,9 +302,8 @@ export function MainViewportVector2D({
       <div className="main2dButtonsOverlay">
         <LivePositionMarkers compositionId={compositionId} project={project} />
         {notificationPin ? <button className="notificationFrameButton" type="button"
-        onPointerDown={event => event.stopPropagation()}
-        onClick={() => frameNotification(true)}>{t("core.ui.notifications.frame_selection", {}, "Frame occurrence")}</button> : null}
-      {notificationPin ? (
+          onClick={() => frameNotification(true)}>{t("core.ui.notifications.frame_selection", {}, "Frame occurrence")}</button> : null}
+        {notificationPin ? (
           <Notification2DPinView
             screenX={notificationPin.screenX}
             screenY={notificationPin.screenY}
@@ -513,108 +314,18 @@ export function MainViewportVector2D({
             companions={notificationPin.companions}
           />
         ) : null}
-        {markerEntries.map((entry) => {
-          if (entry.kind === "cluster") {
-            return (
-              <button
-                key={`cluster:${entry.id}`}
-                className="main2dMarkerButton main2dMarkerCluster"
-                type="button"
-                title={entry.title}
-                style={{ left: entry.screenX, top: entry.screenY }}
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={() => {
-                  setClusterModalMarkers(entry.markers.map(({ screenX: _screenX, screenY: _screenY, ...rest }) => rest));
-                }}
-              >
-                <Icon name="layer-group" />
-                <span className="main2dMarkerClusterCount">{entry.markers.length}</span>
-              </button>
-            );
-          }
-          return (
-            <button
-              key={entry.id}
-              className={[
-                "main2dMarkerButton",
-                entry.className ?? "",
-                entry.state === "on" ? "isOn" : "",
-                entry.state === "off" ? "isOff" : "",
-                entry.state === "unknown" ? "isUnknown" : "",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-              type="button"
-              title={entry.title}
-              style={{ left: entry.screenX, top: entry.screenY }}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => triggerClick(entry.elementId)}
-              onDoubleClick={() => triggerDoubleClick(entry.elementId)}
-            >
-              <Icon name={entry.icon || "circle-dot"} />
-            </button>
-          );
-        })}
+        <Main2DMarkers key={compositionId} elements={elements} elementTypesById={elementTypesById}
+          markers={markersStage} transform={transform} viewportSize={viewportSize} onElementActivated={onElementActivated} />
       </div>
 
       {effects.phase !== "ready" ? (
-        <div className="mainVector2dStatus" role="status" onPointerDown={event => event.stopPropagation()}>
+        <div className="mainVector2dStatus" role="status" data-viewport-control="">
           {effects.phase === "error" ? t("core.ui.main2d.vector.effects_error") : t("core.ui.main2d.vector.effects_loading")}
           {effects.phase !== "loading" && (
             <button type="button" className="button" onClick={effects.retry}>{t("core.actions.retry")}</button>
           )}
         </div>
       ) : null}
-
-      <Modal
-        open={Boolean(clusterModalMarkers)}
-        title={t(
-          "core.ui.main2d.cluster.title",
-          { count: clusterModalMarkers?.length ?? 0 },
-          `Multiple items (${clusterModalMarkers?.length ?? 0})`,
-        )}
-        onClose={() => setClusterModalMarkers(null)}
-      >
-        <div className="main2dClusterList">
-          {(clusterModalMarkers ?? []).map((item) => (
-            <div key={item.id} className="main2dClusterRow">
-              <button
-                className={[
-                  "main2dClusterPrimary",
-                  item.state === "on" ? "isOn" : "",
-                  item.state === "off" ? "isOff" : "",
-                  item.state === "unknown" ? "isUnknown" : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                type="button"
-                onClick={() => onElementActivated?.(item.elementId, "click")}
-              >
-                <span className="main2dClusterIcon">
-                  <Icon name={item.icon || "circle-dot"} />
-                </span>
-                <span className="main2dClusterMeta">
-                  <span className="main2dClusterTitle">{item.title}</span>
-                  {item.subtitle ? <span className="main2dClusterSubtitle">{item.subtitle}</span> : null}
-                </span>
-              </button>
-
-              <button
-                className="iconButton"
-                type="button"
-                aria-label={t("core.ui.action", {}, "Action")}
-                title={t("core.ui.action", {}, "Action")}
-                onClick={() => {
-                  setClusterModalMarkers(null);
-                  onElementActivated?.(item.elementId, "dblclick");
-                }}
-              >
-                <Icon name="ellipsis" />
-              </button>
-            </div>
-          ))}
-        </div>
-      </Modal>
     </div>
   );
 }

@@ -1,13 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { CompositionElement, ElementType, Notification, NotificationRenderer } from "@toposync/plugin-api";
+import type { BoundsXZ, CompositionElement, ElementType, Notification, NotificationRenderer } from "@toposync/plugin-api";
 import { getGeographicCompositions, type Composition } from "../../util/api";
 import { i18n } from "../../util/i18n";
 import { Modal } from "../Modal";
 import { GeographicMap, type GeographicView } from "./GeographicMap";
 import type { GeographicTarget } from "./GeographicCompositionLayer";
 
-export function MainGeographicViewport({ viewState, compositionId, compositionName, georeference, elements, elementTypesById, notifications, notificationRenderers, activeNotificationId, onActivateComposition, onElementActivated, onNotification, onImage }: {
-  viewState?: React.MutableRefObject<GeographicView | null>;
+export function MainGeographicViewport({ viewState, initialViewBounds, framingNotificationId, compositionId, compositionName, georeference, elements, elementTypesById, notifications, notificationRenderers, activeNotificationId, onActivateComposition, onElementActivated, onNotification, onImage }: {
+  viewState?: React.MutableRefObject<GeographicView | null>; initialViewBounds?: BoundsXZ; framingNotificationId?: string | null;
   compositionId: string; compositionName: string; georeference: unknown; elements: CompositionElement[];
   elementTypesById: Record<string, ElementType>; notifications: Notification[]; notificationRenderers: NotificationRenderer[]; activeNotificationId?: string | null;
   onActivateComposition: (id: string) => Promise<Composition>;
@@ -47,7 +47,8 @@ export function MainGeographicViewport({ viewState, compositionId, compositionNa
   return <div className="viewportRoot geographicMainViewport">
     {activationError && !pending && <p role="alert">{t("core.map.activation_failed")}</p>}
     {error && <p role="alert">{t("core.map.compositions_failed")}</p>}
-    <GeographicMap viewState={viewState} compositions={compositions} activeCompositionId={compositionId} elementTypesById={elementTypesById} notifications={notifications}
+    <GeographicMap viewState={viewState} initialViewBounds={initialViewBounds} framingNotificationId={framingNotificationId}
+      compositions={compositions} activeCompositionId={compositionId} elementTypesById={elementTypesById} notifications={notifications}
       notificationRenderers={notificationRenderers} activeNotificationId={activeNotificationId} onNotification={onNotification} onImage={onImage}
       onActivate={target => {
         if (target.compositionId === compositionId) onElementActivated(target.elementId, "longpress");

@@ -280,3 +280,105 @@ test("cancelled and invalid drags keep the saved measurement and its undo histor
   expect(fixture.writes[2].elements).toEqual(original);
   expect(fixture.unexpectedWrites).toEqual([]);
 });
+
+test("a transparent initial area leaves rooms selectable and has a single undoable choice", async ({ page }) => {
+  const fixture = await compositionFixture(page, { renderMode: "vector2d" });
+  const area = (id, extent, opacity) => ({
+    id, type: "fixture.area", name: id, position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 },
+    props: { opacity, vertices: [[-1, -1], [-1, 1], [1, 1], [1, -1]].map(([x, z]) => ({ x: x * extent, z: z * extent })) },
+  });
+  fixture.composition.elements = [area("Room", 1, 1), area("Property", 5, 0)];
+  const originalMeta = { source: "synthetic", georeference: { latitude: 1, longitude: 2 } };
+  fixture.composition.meta = originalMeta;
+  await page.route("**/api/extensions", route => route.fulfill({ json: [{
+    id: "fixture", name: "Fixture", version: "test", frontend: {
+      kind: "module-federation", remote_entry_url: "/area.js", scope: "areaFixture", module: "./activate",
+    },
+  }] }));
+  await page.route("**/area.js", route => route.fulfill({ contentType: "application/javascript", body: `
+    window.areaFixture = { init() {}, get: () => () => ({ activate(host) {
+      host.registerElementType({
+        type: "fixture.area", name: "Area", layerGroup: "areas", editorPath: "polygon",
+        getMain2DBounds(element) {
+          const [a,, b] = element.props.vertices;
+          return { minX: a.x, minZ: a.z, maxX: b.x, maxZ: b.z };
+        },
+      });
+    } }) };
+  ` }));
+  const box = page.getByRole("checkbox", { name: "Use as initial view" });
+  const layer = name => page.locator(".layerMainButton").filter({ hasText: name });
+  const canvas = page.locator("canvas.viewportCanvas");
+  const latest = () => fixture.writes.at(-1);
+  const currentArea = () => latest()?.meta.initial_view_area_id;
+  await page.goto("/");
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await layer("Room").dblclick();
+  await expect(box).not.toBeChecked();
+  expect(fixture.writes).toEqual([]);
+  fixture.put = async route => {
+    await route.fulfill({ status: 500, json: { detail: "failed" } });
+    return true;
+  };
+  await box.check();
+  await expect.poll(currentArea).toBe("Room");
+  await expect(box).toBeChecked();
+  await page.keyboard.press("Escape");
+  fixture.put = null;
+  await page.getByRole("button", { name: "Save again" }).click();
+  await expect(page.locator(".compositionSaveNotice")).toBeHidden();
+  expect(fixture.writes).toEqual([fixture.writes[0], fixture.writes[0]]);
+  await layer("Property").dblclick();
+  await expect(box).toHaveAccessibleDescription(/Room/);
+  await box.check();
+  await expect.poll(currentArea).toBe("Property");
+  expect(latest().meta).toEqual({ ...originalMeta, initial_view_area_id: "Property" });
+  expect(latest().elements).toEqual(fixture.composition.elements);
+  await page.keyboard.press("Escape");
+  await canvas.press("Control+z");
+  await expect.poll(currentArea).toBe("Room");
+  await canvas.press("Control+Shift+z");
+  await expect.poll(currentArea).toBe("Property");
+
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Show all", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await canvas.dblclick();
+  await expect(page.getByRole("dialog")).toHaveAccessibleName(/Room/);
+  await expect(box).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await layer("Property").dblclick();
+  await expect(box).toBeChecked();
+  await page.getByRole("dialog").getByRole("textbox").fill("Plot");
+  await expect.poll(() => latest().elements[1].name).toBe("Plot");
+  expect(currentArea()).toBe("Property");
+  const renamedElements = latest().elements;
+  await box.uncheck();
+  await expect.poll(() => latest().meta).toEqual(originalMeta);
+  await box.check();
+  await expect.poll(currentArea).toBe("Property");
+  await page.keyboard.press("Escape");
+  await canvas.press("Delete");
+  await expect.poll(() => latest().elements.length).toBe(1);
+  expect(latest().meta).toEqual(originalMeta);
+  await canvas.press("Control+z");
+  await expect.poll(currentArea).toBe("Property");
+  expect(latest().elements).toEqual(renamedElements);
+
+  // Alt-drag the free part of the property. Only the original is the initial area.
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  const bounds = await canvas.boundingBox();
+  const x = bounds.x + bounds.width / 2 + 140;
+  const y = bounds.y + bounds.height / 2;
+  await page.keyboard.down("Alt");
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 50, y, { steps: 5 });
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+  await expect.poll(() => latest().elements.length).toBe(3);
+  expect(latest().elements[2].name).toBe("Plot");
+  expect(latest().elements[2].id).not.toBe("Property");
+  expect(currentArea()).toBe("Property");
+  expect(fixture.unexpectedWrites).toEqual([]);
+});

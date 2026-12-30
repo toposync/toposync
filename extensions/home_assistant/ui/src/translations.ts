@@ -93,6 +93,10 @@ export const homeAssistantTranslations = {
     "ext.home_assistant.editor.airflow_mount_y_hint":
       "Leave empty to use the default. Negative values place it below the floor (e.g., inside pools).",
     "ext.home_assistant.action.toggle": "Toggle",
+    "ext.home_assistant.action.denied": "Permission denied",
+    "ext.home_assistant.action.pending": "Sending command…",
+    "ext.home_assistant.action.checking": "Waiting for a fresh reading…",
+    "ext.home_assistant.action.unconfirmed": "Could not confirm the state after the last command.",
     "ext.home_assistant.action.on": "On",
     "ext.home_assistant.action.off": "Off",
     "ext.home_assistant.action.unavailable": "Unavailable",
@@ -197,6 +201,10 @@ export const homeAssistantTranslations = {
     "ext.home_assistant.editor.airflow_mount_y_hint":
       "Deixe vazio para usar o padrão. Valores negativos colocam abaixo do chão (ex.: dentro de piscinas).",
     "ext.home_assistant.action.toggle": "Alternar",
+    "ext.home_assistant.action.denied": "Permissão negada",
+    "ext.home_assistant.action.pending": "Enviando comando…",
+    "ext.home_assistant.action.checking": "Aguardando nova leitura…",
+    "ext.home_assistant.action.unconfirmed": "Não foi possível confirmar o estado após o último comando.",
     "ext.home_assistant.action.on": "Ligado",
     "ext.home_assistant.action.off": "Desligado",
     "ext.home_assistant.action.unavailable": "Indisponível",

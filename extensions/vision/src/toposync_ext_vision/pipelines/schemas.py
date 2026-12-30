@@ -15,6 +15,11 @@ _OBJECT_WEIGHTS = {
 }
 
 
+def selection_budget_ms(consumer_limit_ms: float) -> float:
+    """Leave a small margin for transfer and scheduling before the next age check."""
+    return consumer_limit_ms - min(50.0, consumer_limit_ms * 0.1)
+
+
 class BestFrameConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -41,7 +46,7 @@ class BestFrameConfig(BaseModel):
             raise ValueError("Object quality requires the object's bounding box")
         if self.policy == "window":
             self.target_fps = self.target_fps if self.target_fps is not None else 1.0
-            self.maximum_age_ms = self.maximum_age_ms or 1500
+            self.maximum_age_ms = self.maximum_age_ms or (400 if visual else 1500)
             if self.emit_first is None:
                 self.emit_first = visual
         elif any(v is not None for v in (self.target_fps, self.maximum_age_ms, self.emit_first)):

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from toposync.runtime.pipelines.execution import TransformOperatorRuntime
@@ -23,6 +23,55 @@ from ..artifact_helpers import (
 from ..contracts import normalize_bbox01
 
 
+_Box = tuple[float, float, float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectCropPlan:
+    original: _Box
+    selected: _Box
+    source: str
+    crop: _Box | None
+    warp: dict[str, Any] | None
+    bounds: tuple[int, int, int, int] | None
+
+
+def plan_object_crop(
+    packet: Packet, selected_name: str, image: Any, config: VisionCropObjectsConfig
+) -> ObjectCropPlan | None:
+    """Resolve the exact padded pixel bounds without copying pixels or applying masks."""
+    annotation = _read_annotation_bbox01(
+        packet, bbox_field=config.bbox_field, fallback_to_detections=config.fallback_to_detections
+    )
+    if annotation is None:
+        return None
+    original, source = annotation
+    selected = original
+    crop = read_frame_crop_bbox01(packet, selected_artifact_name=selected_name)
+    if crop is not None:
+        projected = project_stream_bbox_to_crop(selected, crop)
+        if projected is None:
+            return None
+        selected = normalize_bbox01(projected)
+        source += "|reproject:frame_crop"
+
+    warp = read_frame_warp(packet, selected_artifact_name=selected_name, forward=True)
+    if warp is not None:
+        projected = project_stream_bbox_to_warp(selected, warp)
+        if projected is None:
+            return None
+        selected = normalize_bbox01(projected)
+        source += "|reproject:frame_warp"
+
+    bounds = None
+    if not config.preserve_scene:
+        bounds = _object_crop_bounds(
+            image=image, bbox01=selected, padding_ratio=config.padding_ratio,
+            min_crop_size_px=config.min_crop_size_px,
+        )
+    return ObjectCropPlan(original, selected, source, crop, warp, bounds)
+
+
 class VisionCropObjectsRuntime(TransformOperatorRuntime):
     def __init__(
         self,
@@ -31,6 +80,7 @@ class VisionCropObjectsRuntime(TransformOperatorRuntime):
         operator_id: str = "vision.crop_objects",
     ) -> None:
         self._config = VisionCropObjectsConfig.model_validate(config)
+        self.input_requirement = self._config.model_copy()
         self._operator_id = str(operator_id or "").strip() or "vision.crop_objects"
 
     async def process_packet(self, packet: Packet, context) -> list[Packet]:  # noqa: ANN001, ARG002
@@ -44,29 +94,12 @@ class VisionCropObjectsRuntime(TransformOperatorRuntime):
         if image is None or isinstance(image, (bytes, bytearray, memoryview)):
             return self._missing_crop(packet)
 
-        bbox_result = _read_annotation_bbox01(packet, bbox_field=self._config.bbox_field, fallback_to_detections=self._config.fallback_to_detections)
-        if bbox_result is None:
+        plan = plan_object_crop(packet, selected_name, image, self._config)
+        if plan is None or (not self._config.preserve_scene and plan.bounds is None):
             return self._missing_crop(packet)
-        bbox01, bbox_source = bbox_result
-
-        bbox01_input = bbox01
-        bbox01_selected = bbox01_input
-
-        crop_bbox01 = read_frame_crop_bbox01(packet, selected_artifact_name=selected_name)
-        if crop_bbox01 is not None:
-            reproj = project_stream_bbox_to_crop(bbox01_selected, crop_bbox01)
-            if reproj is None:
-                return self._missing_crop(packet)
-            bbox01_selected = normalize_bbox01(reproj)
-            bbox_source = f"{bbox_source}|reproject:frame_crop"
-
-        frame_warp = read_frame_warp(packet, selected_artifact_name=selected_name, forward=True)
-        if frame_warp is not None:
-            reproj = project_stream_bbox_to_warp(bbox01_selected, frame_warp)
-            if reproj is None:
-                return self._missing_crop(packet)
-            bbox01_selected = normalize_bbox01(reproj)
-            bbox_source = f"{bbox_source}|reproject:frame_warp"
+        bbox01_input, bbox01_selected = plan.original, plan.selected
+        bbox_source = plan.source
+        crop_bbox01, frame_warp = plan.crop, plan.warp
 
         mask = None
         if self._config.use_segmentation and crop_bbox01 is None and frame_warp is None:
@@ -76,11 +109,10 @@ class VisionCropObjectsRuntime(TransformOperatorRuntime):
             image = np.concatenate((image[..., :3], np.where(mask[..., None], 255, 0).astype('uint8')), axis=2)
             image[~mask, :3] = 0
 
-        bbox01_used = _expand_bbox01(bbox01_selected, padding_ratio=float(self._config.padding_ratio))
-        cropped = (image, (0.0, 0.0, 1.0, 1.0)) if self._config.preserve_scene else _crop_bbox01(
-            image=image,
-            bbox01=bbox01_used,
-            min_crop_size_px=int(self._config.min_crop_size_px),
+        cropped = (
+            _crop_bbox01(image, plan.bounds)
+            if plan.bounds is not None
+            else (image, (0.0, 0.0, 1.0, 1.0))
         )
         if cropped is None:
             return self._missing_crop(packet)
@@ -253,12 +285,14 @@ def _expand_bbox01(
     )
 
 
-def _crop_bbox01(
+def _object_crop_bounds(
     *,
     image: Any,
     bbox01: tuple[float, float, float, float],
+    padding_ratio: float,
     min_crop_size_px: int,
-) -> Any | None:
+) -> tuple[int, int, int, int] | None:
+    """Compute the actual crop extent before allocating pixels or ranking a subject."""
     shape = getattr(image, "shape", None)
     if not shape or len(shape) < 2:
         return None
@@ -270,14 +304,21 @@ def _crop_bbox01(
     if width <= 1 or height <= 1:
         return None
 
-    x1, y1, x2, y2 = bbox01
+    x1, y1, x2, y2 = _expand_bbox01(bbox01, padding_ratio=padding_ratio)
     px1 = max(0, min(width - 1, int(float(x1) * width)))
     py1 = max(0, min(height - 1, int(float(y1) * height)))
     px2 = max(px1 + 1, min(width, int(math.ceil(float(x2) * width))))
     py2 = max(py1 + 1, min(height, int(math.ceil(float(y2) * height))))
     if (px2 - px1) < int(min_crop_size_px) or (py2 - py1) < int(min_crop_size_px):
         return None
+    return px1, py1, px2, py2
 
+
+def _crop_bbox01(
+    image: Any, bounds: tuple[int, int, int, int]
+) -> Any | None:
+    px1, py1, px2, py2 = bounds
+    height, width = image.shape[:2]
     try:
         crop = image[py1:py2, px1:px2]
     except Exception:

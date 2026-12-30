@@ -107,7 +107,7 @@ def replay(monkeypatch):
 
 
 def test_first_inference_counts_against_cadence_and_idle_releases_the_original_frame(replay):
-    runtime = BestFrameRuntime({})
+    runtime = BestFrameRuntime({"maximum_age_ms": 1500})
     first = replay.submit(runtime, 0, 1)[0]
     assert first.payload["best_frame"]["reason"] == "first"
     assert replay.submit(runtime, 0.1, 2, 0.4) == []
@@ -131,7 +131,7 @@ def test_first_inference_counts_against_cadence_and_idle_releases_the_original_f
 
 
 def test_legacy_crop_change_does_not_release_candidate_from_other_view(replay):
-    runtime = BestFrameRuntime({"emit_first": False})
+    runtime = BestFrameRuntime({"emit_first": False, "maximum_age_ms": 1500})
     first = replay.frame(0, 1, 0.99)
     first.artifacts["main"].metadata["bbox01_total"] = [0, 0, 0.5, 1]
     assert not asyncio.run(runtime.process_packet(first, replay))
@@ -142,7 +142,7 @@ def test_legacy_crop_change_does_not_release_candidate_from_other_view(replay):
 
 
 def test_equal_scores_prefer_newest_and_validated_motion_beats_hold(replay):
-    runtime = BestFrameRuntime({"emit_first": False})
+    runtime = BestFrameRuntime({"emit_first": False, "maximum_age_ms": 1500})
     assert not replay.submit(runtime, 0, 1, 0.99, priority=1)
     assert not replay.submit(runtime, 0.2, 2, 0.5, priority=2)
     assert not replay.submit(runtime, 0.5, 3, 0.5, priority=2)
@@ -166,7 +166,7 @@ def test_busy_peer_flushes_due_source_without_mixing_their_images(replay):
 
 @pytest.mark.parametrize("change", ["generation", "instance", "geometry", "moving", "epoch"])
 def test_stream_invalidation_precedes_release_at_deadline(replay, change):
-    runtime = BestFrameRuntime({})
+    runtime = BestFrameRuntime({"maximum_age_ms": 1500})
     assert replay.submit(runtime, 0, 1)
     assert not replay.submit(runtime, 0.1, 2, 0.98)
     packet = replay.frame(1, 3)
@@ -196,7 +196,7 @@ def test_stream_invalidation_precedes_release_at_deadline(replay, change):
 
 
 def test_late_frames_cannot_replace_the_winner_and_reconnect_does_not_reset_quota(replay):
-    runtime = BestFrameRuntime({})
+    runtime = BestFrameRuntime({"maximum_age_ms": 1500})
     assert replay.submit(runtime, 0, 1)
     assert not replay.submit(runtime, 0.1, 2, generation=2)
     assert not replay.submit(runtime, 0.2, 2, 0.9, generation=2)
@@ -214,7 +214,7 @@ def test_unknown_and_expired_freshness_have_distinct_fallbacks(replay):
     assert not asyncio.run(runtime.process_packet(packet, replay))
     assert not replay.submit(runtime, 0.2, 2)
     assert not replay.idle(runtime, 1)
-    assert "candidate_expired" in [event[2] for event in replay.reasons]
+    assert "outside_window" in [event[2] for event in replay.reasons]
     future = replay.frame(1.1, 3)
     future.payload["capture_evidence"]["published_at"] = 999
     assert not asyncio.run(runtime.process_packet(future, replay))
@@ -222,7 +222,7 @@ def test_unknown_and_expired_freshness_have_distinct_fallbacks(replay):
 
 
 def test_close_never_forces_an_early_frame_or_defers_the_terminal(replay):
-    runtime = BestFrameRuntime({"emit_first": False})
+    runtime = BestFrameRuntime({"emit_first": False, "maximum_age_ms": 1500})
     replay.submit(runtime, 0, 1)
     (close,) = replay.submit(runtime, 0.5, 2, lifecycle=Lifecycle.CLOSE)
     assert close.lifecycle == Lifecycle.CLOSE
@@ -319,7 +319,7 @@ def test_score_only_does_not_suppress_or_replace_any_inputs(replay):
 def test_no_oversized_snapshot_or_quota_reset_under_capacity_pressure(monkeypatch, replay):
     monkeypatch.setattr(best_frame, "_MAX_RETAINED_BYTES", 5000)
     monkeypatch.setattr(best_frame, "_MAX_SOURCES", 1)
-    runtime = BestFrameRuntime({})
+    runtime = BestFrameRuntime({"maximum_age_ms": 1500})
     assert replay.submit(runtime, 0, 1)
     assert not replay.submit(runtime, 0.1, 1, source="B")
     assert not replay.submit(runtime, 0.2, 2)
@@ -333,7 +333,7 @@ def test_no_oversized_snapshot_or_quota_reset_under_capacity_pressure(monkeypatc
 
 
 def test_shutdown_during_evaluation_does_not_repopulate_the_buffer(replay):
-    runtime = BestFrameRuntime({"emit_first": False})
+    runtime = BestFrameRuntime({"emit_first": False, "maximum_age_ms": 1500})
 
     async def cancel(function, *args):
         await runtime.shutdown()
@@ -346,7 +346,7 @@ def test_shutdown_during_evaluation_does_not_repopulate_the_buffer(replay):
 
 
 def test_deferred_inspection_tracks_the_released_input_both_on_idle_and_on_arrival(replay):
-    runtime = BestFrameRuntime({"emit_first": False})
+    runtime = BestFrameRuntime({"emit_first": False, "maximum_age_ms": 1500})
     first, second = replay.frame(0, 1), replay.frame(1, 2)
     reads = iter([(0, first), (1, second), (2, None)])
     emitted = []
@@ -373,7 +373,7 @@ def test_deferred_inspection_tracks_the_released_input_both_on_idle_and_on_arriv
 
 
 def test_unknown_ptz_forwards_only_current_fresh_visual_and_never_keeps_old_pose(replay):
-    runtime = BestFrameRuntime({"emit_first": False})
+    runtime = BestFrameRuntime({"emit_first": False, "maximum_age_ms": 1500})
     assert not replay.submit(runtime, 0, 1, 0.99)
     for sequence, seconds, published, expected in [
         (2, 2, 100.1, "candidate_expired"),
@@ -396,7 +396,7 @@ def test_unknown_ptz_forwards_only_current_fresh_visual_and_never_keeps_old_pose
 
 
 def test_slow_evaluation_rechecks_pending_and_current_age_before_emitting(replay):
-    runtime = BestFrameRuntime({"emit_first": False})
+    runtime = BestFrameRuntime({"emit_first": False, "maximum_age_ms": 1500})
     assert not replay.submit(runtime, 0, 1)
     assert not replay.submit(runtime, 0.1, 2, 0.8)
 
@@ -422,7 +422,7 @@ def test_missing_image_at_open_does_not_bind_an_unknown_clock_domain(replay):
 
 
 def test_terminal_without_source_details_releases_pending_memory(replay):
-    runtime = BestFrameRuntime({"emit_first": False})
+    runtime = BestFrameRuntime({"emit_first": False, "maximum_age_ms": 1500})
     assert not replay.submit(runtime, 0, 1)
     replay.now += 0.5
     close = Packet.create(stream_id="A", lifecycle=Lifecycle.CLOSE)
@@ -436,7 +436,7 @@ def test_subimage_and_buffer_views_are_retained_independently_within_byte_budget
     monkeypatch, replay
 ):
     monkeypatch.setattr(best_frame, "_MAX_RETAINED_BYTES", 512)
-    runtime = BestFrameRuntime({"emit_first": False})
+    runtime = BestFrameRuntime({"emit_first": False, "maximum_age_ms": 1500})
     pixels = np.full((1024, 1024), 142, dtype=np.uint8)
     auxiliary = bytearray(b"data")
     packet = replay.frame(0, 1).with_artifact(Artifact("main", pixels[:16, :16]))
@@ -480,3 +480,67 @@ def test_newer_picture_can_replace_a_higher_score_that_would_expire_before_relea
     (result,) = replay.idle(runtime, 1)
     assert result.payload["frame_ts"] == 100.7
     assert result.payload["best_frame"]["candidates"] == 3
+
+
+def test_default_visual_skips_pixels_and_copies_that_would_expire(replay, monkeypatch):
+    runtime = BestFrameRuntime({})
+    assert runtime.config.maximum_age_ms == 400
+    snapshots = []
+    original = best_frame._snapshot
+
+    def count(packet, budget):
+        snapshots.append(packet.payload["frame_ts"])
+        return original(packet, budget)
+
+    monkeypatch.setattr(best_frame, "_snapshot", count)
+    assert replay.submit(runtime, 0, 1)
+    for i in range(1, 6):
+        assert not replay.submit(runtime, i / 10, i + 1, 1)
+    assert not snapshots and runtime._retained_bytes() == 0
+    assert len(replay.series["best_frame.evaluation_ms"]) == 1
+    assert not replay.submit(runtime, 0.7, 7, 0.7)
+    assert not replay.submit(runtime, 0.8, 8, 0.6)
+    (winner,) = replay.idle(runtime, 1)
+    assert winner.payload["frame_ts"] == 100.7
+    assert snapshots == [100.7]
+    assert len(replay.series["best_frame.evaluation_ms"]) == 3
+    assert [reason for _, _, reason in replay.reasons].count("outside_window") == 5
+
+
+def test_delayed_first_slot_does_not_slide_forever_on_sparse_input(replay):
+    runtime = BestFrameRuntime({"emit_first": False})
+    assert not replay.submit(runtime, 0, 1)
+    assert not replay.idle(runtime, 1)
+    (winner,) = replay.submit(runtime, 1.1, 2)
+    assert winner.payload["frame_ts"] == 101.1
+    assert not replay.submit(runtime, 1.2, 3)
+    assert replay.submit(runtime, 2.2, 4)
+
+
+def test_deadline_tracks_real_packet_age_even_when_capture_is_recent(replay, monkeypatch):
+    runtime = BestFrameRuntime({"maximum_age_ms": 1500})
+    replay.downstream_max_packet_age_ms = 1000
+    born = {}
+
+    def age(packet, **kwargs):
+        return (replay.now - born[packet.packet_id]) * 1000
+
+    monkeypatch.setattr(Packet, "age_ms", age)
+
+    def submit(seconds, sequence, score, elapsed):
+        frame = replay.frame(seconds, sequence, score)
+        born[frame.packet_id] = replay.now - elapsed
+        return asyncio.run(runtime.process_packet(frame, replay))
+
+    assert submit(0, 1, 0.1, 0)
+    # Capture freshness alone would allow both candidates. The first
+    # packet would reach the detector at 1,010 ms, even before queueing.
+    assert not submit(0.1, 2, 1, 0.11)
+    assert not submit(0.5, 3, 0.5, 0)
+    (winner,) = replay.idle(runtime, 1.0)
+    assert winner.payload["frame_ts"] == 100.5
+    assert not submit(1.2, 4, 1, 0)
+    assert not replay.idle(runtime, 2.3)
+    assert replay.reasons[-1][-1] == "candidate_expired"
+    assert not submit(2.4, 5, 1, 0.96)
+    assert submit(2.5, 6, 0.5, 0)

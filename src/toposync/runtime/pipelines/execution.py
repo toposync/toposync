@@ -177,6 +177,8 @@ class NodeExecutionContext:
     inspection_revisions: dict[str, str] = field(default_factory=dict)
     inspection_occurrences: tuple[tuple[str, str], ...] = ()
     inspection_channels: dict[str, InspectionChannel] = field(default_factory=dict)
+    downstream_max_packet_age_ms: float | None = None
+    downstream_requirements: tuple[object, ...] = ()
 
     def inspect_delivery(self, channel: Any, state: str, packet: Packet) -> None:
         if self.inspection_store is None or (self.cancel_event.is_set() and state != "canceled"):
@@ -454,6 +456,9 @@ class NodeExecutionContext:
 
 
 class BaseOperatorRuntime:
+    # Optional preflight for a producer of the same extension on the adjacent edge.
+    input_requirement: object | None = None
+
     async def invalidate_occurrence(self, identifier: str) -> None:
         """Release work retained for a deleted, expired or revoked activity."""
         return None
@@ -655,6 +660,8 @@ class PipelineRuntime:
             context = self._context_by_node[node]
             prepared = candidate._context_by_node[node]
             context.inputs, context.outputs = prepared.inputs, prepared.outputs
+            context.downstream_max_packet_age_ms = prepared.downstream_max_packet_age_ms
+            context.downstream_requirements = prepared.downstream_requirements
             context.stats_node_occurrences = prepared.stats_node_occurrences
             context.stats_count_outputs_on_read = prepared.stats_count_outputs_on_read
             context.stats_count_terminal_outputs_on_emit = prepared.stats_count_terminal_outputs_on_emit
@@ -812,11 +819,11 @@ class PipelineRuntime:
         inputs_by_node_port: dict[tuple[str, str], BoundedChannel[Packet] | KeyedBoundedChannel[Packet]] = {}
 
         node_by_id = {node.node_id: node for node in self.compiled.nodes}
-        split_nodes = [
+        split_nodes = {
             node.node_id for node in self.compiled.nodes
             if (registered := self.registry.get(node.operator_id)) is not None
             and registered.splits_stream(node.normalized_config)
-        ]
+        }
         reachable_after_split: set[str] = set()
         if split_nodes:
             adjacency: dict[str, set[str]] = {}
@@ -950,6 +957,7 @@ class PipelineRuntime:
                 context.stats_count_terminal_outputs_on_emit = int(outdegree.get(node_id, 0)) == 0 and not bool(node_inputs)
             self._context_by_node[node_id] = context
 
+        incoming: dict[str, list[str]] = {}
         for edge in self.compiled.edges:
             name = f"{edge.source_node_id}.{edge.source_port}->{edge.target_node_id}.{edge.target_port}"
             source = self._context_by_node[edge.source_node_id]
@@ -959,6 +967,36 @@ class PipelineRuntime:
                 source.node_id)
             source.inspection_channels[name] = projection
             self._context_by_node[edge.target_node_id].inspection_channels[name] = projection
+            if edge.target_port != "in" or edge.source_port != "out":
+                continue
+            incoming.setdefault(edge.target_node_id, []).append(edge.source_node_id)
+            requirement = self._runtime_by_node[edge.target_node_id].input_requirement
+            if requirement is not None:
+                producer = self.registry.get(source.operator_id)
+                consumer = self.registry.get(node_by_id[edge.target_node_id].operator_id)
+                if producer and consumer and producer.owner and producer.owner == consumer.owner:
+                    source.downstream_requirements += (requirement,)
+
+        # Propagate packet deadlines once when wiring the graph. A new stream
+        # or a new output contract starts its own clock.
+        for node_id in reversed(self.compiled.topological_order):
+            context = self._context_by_node[node_id]
+            limiter = context.flow_limiter
+            bound = limiter.profile.max_packet_age_ms if limiter else None
+            downstream = context.downstream_max_packet_age_ms
+            if downstream is not None and node_id not in split_nodes:
+                registered = self.registry.get(context.operator_id)
+                if registered and any(
+                    port.name == "out" and port.preserves_input_contract
+                    for port in registered.definition.outputs
+                ):
+                    bound = min(bound or downstream, downstream)
+            if bound is not None:
+                for parent in incoming.get(node_id, ()):
+                    upstream = self._context_by_node[parent]
+                    upstream.downstream_max_packet_age_ms = min(
+                        upstream.downstream_max_packet_age_ms or bound, bound
+                    )
 
 
 def _snapshot_to_dict(snapshot: ChannelMetricsSnapshot) -> dict[str, Any]:

@@ -160,3 +160,31 @@ def test_result_cannot_promise_an_image_on_every_event_update(registry, crop):
     output.contract.artifacts.clear()
     output.contract.optional_artifacts.append(artifact)
     _validate_contract(source.graph, "last", output, registry)
+
+
+def test_consumer_deadline_is_known_before_selection_and_refreshed_on_rewire(registry):
+    import asyncio
+    from toposync.runtime.pipelines import PipelineGraphCompiler
+    from toposync.runtime.pipelines.execution import PipelineRuntime
+    from toposync.runtime.pipelines.flow_limiter import FlowLimiter
+
+    def graph(*steps):
+        return PipelineGraphCompiler(registry).compile_pipeline(
+            pipeline(("best", SELECTOR, {"maximum_age_ms": 1500}), *steps)
+        )
+
+    async def check():
+        detector = ("detect", "vision.detect", {"emit_mode": "annotate"})
+        runtime = PipelineRuntime(graph(("gate", "camera.motion_gate", {}), detector), registry)
+        try:
+            context = runtime._context_by_node["best"]
+            limiter = runtime._context_by_node["detect"].flow_limiter
+            assert isinstance(limiter, FlowLimiter)
+            assert context.downstream_max_packet_age_ms == limiter.profile.max_packet_age_ms == 1000
+            assert runtime._runtime_by_node["best"].config.maximum_age_ms == 1500
+            await runtime.reconcile(graph(("gate", "camera.motion_gate", {})))
+            assert runtime._context_by_node["best"].downstream_max_packet_age_ms is None
+        finally:
+            await runtime.stop()
+
+    asyncio.run(check())

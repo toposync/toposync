@@ -327,6 +327,7 @@ function NodeInspector({
         </div>
         <div className={editable ? undefined : "pipelinesReadOnlyPanel"} aria-disabled={!editable || undefined}>
           <OperatorConfigPanel
+            topologyEdges={model.edges}
             step={step}
             index={index}
             steps={steps}

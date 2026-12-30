@@ -178,7 +178,8 @@ def test_compiler_still_owns_invalid_detector_topology(registry):
             "tracking_gap",
             "idle",
         ),
-        ([selector(maximum_age_ms=999, region="full")], "age_window", None),
+        ([selector(maximum_age_ms=100, region="full")], "age_window", None),
+        ([selector(maximum_age_ms=1500, region="full"), detect], "detector_age", None),
         ([detect, track, store, passage], "evidence_path", "prior_store"),
         (
             [detect, track, passage, node("crop", "vision.crop_objects")],

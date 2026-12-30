@@ -11,9 +11,10 @@ import numpy as np
 from toposync_ext_cameras.processing.motion import verified_motion_geometry
 
 from toposync.runtime.pipelines.image_geometry import geometry_matrix
-from toposync.runtime.pipelines.images import resolve_image_artifact_for_data
+from toposync.runtime.pipelines.images import normalize_artifact_name, resolve_image_artifact_for_data
 from toposync.runtime.pipelines.runtime import Packet
 
+from ..pipelines.schemas import VisionCropObjectsConfig
 from .artifact_helpers import (
     project_stream_bbox_to_crop,
     project_stream_bbox_to_warp,
@@ -21,6 +22,7 @@ from .artifact_helpers import (
     read_frame_warp,
 )
 from .contracts import clamp01, normalize_bbox01
+from .tasks.crop_objects import plan_object_crop
 
 if TYPE_CHECKING:
     from ..pipelines.schemas import BestFrameConfig
@@ -230,6 +232,33 @@ def _projection(packet: Packet, name: str, image: np.ndarray) -> tuple[Box | Non
         ):
             raise ValueError("Invalid warp")
     return crop, warp
+
+
+def crop_eligibility_problem(
+    packet: Packet, config: BestFrameConfig, requirements: tuple[object, ...]
+) -> str | None:
+    """Avoid advancing a passage record for an image its immediate crop would reject."""
+    if config.policy != "improvement":
+        return None
+    name, image = resolve_image_artifact_for_data(
+        packet, input_artifact_name=config.input_artifact_name
+    )
+    if not isinstance(image, np.ndarray) or image.ndim not in (2, 3):
+        return None
+    for requirement in requirements:
+        if not isinstance(requirement, VisionCropObjectsConfig):
+            continue
+        if normalize_artifact_name(requirement.input_artifact_name) != name:
+            continue
+        try:
+            plan = plan_object_crop(packet, name, image, requirement)
+        except (TypeError, ValueError, ArithmeticError, np.linalg.LinAlgError):
+            return "invalid_geometry"
+        if plan is None:
+            return "invalid_subject"
+        if plan.bounds is None and not requirement.preserve_scene:
+            return "crop_too_small"
+    return None
 
 
 def _object_regions(

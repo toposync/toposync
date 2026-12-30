@@ -17,9 +17,14 @@ from toposync.runtime.pipelines.packet_contract import (
 from toposync.runtime.pipelines.runtime import Lifecycle, Packet
 from toposync.runtime.pipelines.subject_lifecycle import ClosedSubjectLedger
 
-from ...pipelines.schemas import BestFrameConfig
+from ...pipelines.schemas import BestFrameConfig, selection_budget_ms
 from ..artifact_helpers import read_frame_crop_bbox01, read_frame_warp
-from ..frame_quality import QualityResult, evaluate_frame, image_provenance_problem
+from ..frame_quality import (
+    QualityResult,
+    crop_eligibility_problem,
+    evaluate_frame,
+    image_provenance_problem,
+)
 
 _MAX_SOURCES = 32
 _MAX_EVENTS = 256
@@ -39,7 +44,6 @@ class _Candidate:
 class _Window:
     last_seen: float
     available_at: float = 0
-    deadline: float = 0
     received: int = 0
     winner: _Candidate | None = None
     gray: Any = None
@@ -132,7 +136,13 @@ def _evidence_branch(packet: Packet, name: str, selected: bool) -> Packet:
     stored = _mapping(payload.get("stored_images"))
     if name in stored:
         payload["stored_images"] = {key: value for key, value in stored.items() if key != name}
-    return replace(packet, artifacts=artifacts, payload=payload)
+    return replace(
+        packet,
+        artifacts=artifacts,
+        payload=payload,
+        preserve_update=packet.preserve_update
+        or (selected and packet.lifecycle == Lifecycle.UPDATE),
+    )
 
 
 def _snapshot(packet: Packet, budget: int) -> tuple[Packet, int] | None:
@@ -274,7 +284,9 @@ class BestFrameRuntime(TransformOperatorRuntime):
 
     def _schedule(self):
         now = time.monotonic()
-        deadline = min((s.deadline for s in self._windows.values() if s.winner), default=now + 0.2)
+        deadline = min(
+            (s.available_at for s in self._windows.values() if s.winner), default=now + 0.2
+        )
         self.read_timeout_s = max(0.001, min(0.2, deadline - now))
 
     async def on_idle(self, context):
@@ -284,15 +296,26 @@ class BestFrameRuntime(TransformOperatorRuntime):
         self._schedule()
         return outputs
 
+    def _expired(self, packet, context, age, wait_s=0.0):
+        # Source publication and creation of the pipeline packet are distinct
+        # clocks. Neither clock may be reset when forwarding the winner.
+        if (
+            age.age_seconds is not None
+            and (age.age_seconds + wait_s) * 1000 > self.config.maximum_age_ms
+        ):
+            return True
+        limit = getattr(context, "downstream_max_packet_age_ms", None)
+        return limit is not None and packet.age_ms() + wait_s * 1000 > selection_budget_ms(limit)
+
     def _flush_due(self, context, now):
         outputs = []
         for state in self._windows.values():
             candidate = state.winner
-            if candidate is None or now < state.deadline:
+            if candidate is None or now < state.available_at:
                 continue
             received, state.received, state.winner = state.received, 0, None
             age = resolve_frame_freshness(candidate.packet, now_unix=time.time())
-            if age.age_seconds is None or age.age_seconds * 1000 > self.config.maximum_age_ms:
+            if age.age_seconds is None or self._expired(candidate.packet, context, age):
                 _inspect(context, candidate.packet, "candidate_expired")
                 _record(context, selected=False)
                 continue
@@ -311,7 +334,7 @@ class BestFrameRuntime(TransformOperatorRuntime):
             )
         return outputs
 
-    def _admit(self, packet, state, now):
+    def _admit(self, packet, state, now, context):
         if state is None:
             return "capacity"
         state.last_seen = now
@@ -373,8 +396,24 @@ class BestFrameRuntime(TransformOperatorRuntime):
         if self.config.policy == "window":
             if age.age_seconds is None:
                 return "freshness_unknown"
-            if age.age_seconds * 1000 > self.config.maximum_age_ms:
+            if self._expired(packet, context, age):
                 return "candidate_expired"
+            # Start a non-immediate window even when its first inputs will
+            # expire. Otherwise the deadline would slide forward forever.
+            if (
+                not state.winner
+                and not state.received
+                and now >= state.available_at
+                and not self.config.emit_first
+                and self._expired(packet, context, age, self._period)
+            ):
+                state.available_at = now + self._period
+            if state.available_at > now and self._expired(
+                packet, context, age, state.available_at - now
+            ):
+                state.received += 1
+                state.gray = None
+                return "outside_window"
         return None
 
     def _retained_bytes(self, replace_winner=None):
@@ -386,7 +425,11 @@ class BestFrameRuntime(TransformOperatorRuntime):
 
     async def _scene(self, packet, context, arrived, state):
         # Invalidate a previous pose/decoder before a simultaneous deadline is reached.
-        problem = self._admit(packet, state, arrived)
+        problem = self._admit(packet, state, arrived, context)
+        if problem == "outside_window":
+            _inspect(context, packet, problem)
+            _record(context, selected=False)
+            return self._flush_due(context, arrived)
         result = None
         if not problem:
             result = await self._evaluate(packet, context, state.gray)
@@ -422,7 +465,7 @@ class BestFrameRuntime(TransformOperatorRuntime):
         age = resolve_frame_freshness(packet, now_unix=time.time())
         if age.age_seconds is None and age.reason != "capture_evidence_missing":
             problem = age.reason
-        elif age.age_seconds is not None and age.age_seconds * 1000 > self.config.maximum_age_ms:
+        elif self._expired(packet, context, age):
             problem = "candidate_expired"
         if problem:
             _, image = resolve_image_artifact_for_data(
@@ -444,23 +487,44 @@ class BestFrameRuntime(TransformOperatorRuntime):
                 _record(context, selected=False)
             return outputs
 
-        if not state.winner and now >= state.available_at and self.config.emit_first:
+        if (
+            not state.winner
+            and now >= state.available_at
+            and (self.config.emit_first or state.received)
+        ):
+            # A sparse source can have no usable candidates before a delayed
+            # first slot. The first valid arrival after that slot is usable.
             state.available_at = now + self._period
+            count = state.received + 1
+            state.received = 0
             outputs.append(
-                self._decision(packet, context, True, "first", result=result, candidates=1, age=age)
+                self._decision(
+                    packet,
+                    context,
+                    True,
+                    "first" if self.config.emit_first else "window",
+                    result=result,
+                    candidates=count,
+                    age=age,
+                )
             )
             return outputs
 
         best = state.winner
         state.received += 1
+        # A release during evaluation may have moved this frame to a new slot.
+        deadline = state.available_at if state.available_at > now else now + self._period
+        if self._expired(packet, context, age, deadline - now):
+            _inspect(context, packet, "outside_window")
+            _record(context, selected=False)
+            return outputs
         # A high-scoring picture that cannot be used at the next slot must
         # not prevent a younger, lower-scoring picture from taking that slot.
         expires = False
         if best:
             prior = resolve_frame_freshness(best.packet, now_unix=time.time())
-            expires = (
-                prior.age_seconds is None
-                or (prior.age_seconds + state.deadline - now) * 1000 > self.config.maximum_age_ms
+            expires = prior.age_seconds is None or self._expired(
+                best.packet, context, prior, state.available_at - now
             )
             if not expires and (best.result.priority, best.result.quality) > (
                 result.priority,
@@ -481,7 +545,7 @@ class BestFrameRuntime(TransformOperatorRuntime):
             _inspect(context, best.packet, "candidate_expired" if expires else "superseded")
             _record(context, selected=False)
         else:
-            state.deadline = state.available_at if state.available_at > now else now + self._period
+            state.available_at = deadline
         state.winner = _Candidate(frozen, replace(result, gray=None), arrived, size)
         _inspect(context, packet, "pending")
         return outputs
@@ -550,6 +614,11 @@ class BestFrameRuntime(TransformOperatorRuntime):
         if type(sequence) is int:
             event.sequence = sequence
         if problem := _pose_problem(packet):
+            return skip(problem)
+        requirements = getattr(context, "downstream_requirements", ())
+        if requirements and (
+            problem := crop_eligibility_problem(packet, self.config, requirements)
+        ):
             return skip(problem)
         result = await self._evaluate(packet, context)
         if result is None or self._stopped:

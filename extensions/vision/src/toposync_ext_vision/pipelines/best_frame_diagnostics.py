@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from math import inf
 
+from toposync.runtime.pipelines.flow_limiter import FlowLimiter
 from toposync.runtime.pipelines.images import normalize_artifact_name
 from toposync.runtime.pipelines.operator_registry import OperatorDiagnostic
 from toposync.runtime.pipelines.recommendations import DiagnosticPathNode
+
+from .schemas import selection_budget_ms
 
 
 def _input_name(step: DiagnosticPathNode) -> str:
@@ -186,13 +189,14 @@ def _window(config, path, target, source, report):
             "Use one rate control for this part of the pipeline.",
             related_node_id=source.limiter,
         )
-    if config["maximum_age_ms"] < period * 1000:
+    elif limit * config["maximum_age_ms"] <= 1000:
         report(
             "age_window",
-            "Early candidates may expire before the selection window closes.",
-            "Shorten the window or adjust the maximum age.",
+            "The age budget leaves at most one candidate at the configured input rate.",
+            "Increase the input rate or allow older frames within the detector budget.",
             maximum_age_ms=config["maximum_age_ms"],
             window_ms=round(period * 1000, 3),
+            input_fps=round(limit, 4),
         )
 
     def visit(step, parents):
@@ -230,6 +234,17 @@ def _window(config, path, target, source, report):
         if operator == "vision.detect":
             if detected:
                 return None
+            limiter = FlowLimiter.for_operator(step.definition, settings)
+            bound = limiter.profile.max_packet_age_ms if limiter else None
+            if bound and min(period * 1000, config["maximum_age_ms"]) > selection_budget_ms(bound):
+                report(
+                    "detector_age",
+                    f"Detector {identifier} rejects packets older than {bound:g} ms.",
+                    "The selector reserves time for delivery. Lower the maximum age or shorten the window.",
+                    related_node_id=identifier,
+                    limit_ms=round(bound, 3),
+                    budget_ms=round(selection_budget_ms(bound), 3),
+                )
             if source.motion and settings["emit_mode"] == "filter":
                 silent = True
             if settings["inference_interval_seconds"] > 0:

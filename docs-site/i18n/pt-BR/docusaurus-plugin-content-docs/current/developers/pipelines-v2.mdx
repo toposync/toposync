@@ -161,7 +161,7 @@ Use `vision.best_frame` da extensão Visão em um fluxo de quadros ou em um ramo
 | `detections` | `vision.detect` com `emit_mode=annotate` ou `filter` | Compara quadros com detecções válidas em uma janela de tempo. O objeto com a maior nota representa o quadro. |
 | `passage` | Eventos individuais de `vision.track` | Compara observações do mesmo sujeito rastreado ao longo da ocorrência. |
 
-Para inspecionar as notas sem filtrar, use `policy=score_only` em qualquer estratégia. O último seletor registra a decisão em `payload.best_frame`. A nota `quality` é independente da confiança do detector. Para comparar seletores, consulte a telemetria de cada nó. Na avaliação de objetos, a visibilidade estima quanto da caixa ficou dentro da imagem. Ela não indica se outro objeto encobriu o sujeito.
+Para inspecionar as notas sem filtrar, use `policy=score_only` em qualquer estratégia. O último seletor registra a decisão em `payload.best_frame`. A nota `quality` combina os critérios com os pesos escolhidos. A confiança do detector pode compor essa nota nos perfis de objeto. Para comparar seletores, consulte a telemetria de cada nó. Na avaliação de objetos, a visibilidade estima quanto da caixa ficou dentro da imagem. Ela não indica se outro objeto encobriu o sujeito.
 
 ### Limite a entrada do detector {/* #best-frame-window */}
 
@@ -175,13 +175,15 @@ Conecte `camera.source` → `camera.motion_gate` → `vision.best_frame` → `vi
   "region": "auto",
   "target_fps": 1,
   "emit_first": true,
-  "maximum_age_ms": 1500
+  "maximum_age_ms": 400
 }
 ```
 
 Com `region=auto`, o seletor prioriza regiões de movimento verificadas e avalia a imagem inteira quando elas faltam. Use `full` para comparar imagens inteiras. Um movimento da câmera invalida a seleção pendente. O pacote escolhido conserva a imagem, a geometria e o horário da captura original.
 
-Neste exemplo, o primeiro quadro válido pode sair imediatamente e já consome a primeira vaga. Se ele sair em 0 ms e um quadro capturado em 200 ms vencer a disputa seguinte, o segundo sairá a partir de 1.000 ms e manterá a marca de 200 ms. Um novo movimento não antecipa o envio. O seletor descarta candidatos vencidos. Mantenha `maximum_age_ms` igual ou superior à duração da janela para dar aos primeiros candidatos a chance de vencer.
+O primeiro quadro elegível sai assim que há uma vaga. Se ele sair em 0 ms, a próxima vaga será a partir de 1.000 ms. Com `maximum_age_ms=400`, o seletor compara os quadros recentes que ainda poderão ser usados nesse instante. Por exemplo, um quadro dos 200 ms já teria vencido e fica fora da pontuação e da cópia. Um quadro dos 800 ms pode vencer e mantém o horário original. Se um objeto aparece e sai apenas na parte descartada da janela, ele pode passar despercebido. Para passagens rápidas, aumente `target_fps` ou a idade máxima, conforme o custo e o atraso aceitáveis.
+
+O limite de idade da imagem e o prazo do pacote no detector usam relógios distintos. Com o limite de 1.000 ms do detector, o seletor reserva 50 ms para a entrega e evita reter pacotes que chegariam à liberação com mais de 950 ms. Uma fila lenta ainda pode atrasar o envio. Confira no inspetor os descartes por idade e compare as chamadas reais do modelo. O perfil visual começa com 400 ms e o de cenas detectadas com 1.500 ms. Valores explícitos continuam configurados.
 
 Um limite anterior de um quadro por segundo deixa poucos candidatos nessa configuração. Verifique a frequência real de entrada e as perdas de passagens rápidas antes de aumentar a janela. Para comparar cenas já analisadas, use `strategy=detections` e `policy=window` em um ramo paralelo ao rastreamento. A detecção já consumiu processamento em cada quadro analisado e o rastreador mantém sua frequência.
 
@@ -203,6 +205,8 @@ O seletor encaminha `OPEN`, todos os pacotes `UPDATE` e `CLOSE`. A imagem seleci
 Configure `input_artifact_name=main` no armazenamento e na notificação. Use `stored_image_policy=latest_for_input` na notificação para exibir a última imagem salva com sucesso nessa chave. Se nenhuma imagem tiver sido salva, o aviso pode chegar sem foto. A política padrão `legacy` pode escolher outra foto pela confiança no encerramento.
 
 Para guardar um recorte, insira `vision.crop_objects` **depois** da seleção. Use `input_artifact_name=main`, `output_artifact_name=evidence`, `missing_policy=pass_through`, `fallback_to_detections=false` e `crop_close_frames=false`. Reserve `evidence` para esse ramo e aponte o armazenamento e a notificação para essa chave. Assim, as atualizações sem imagem seguem pelo fluxo e outra detecção não fornece o recorte.
+
+Quando o recorte é a etapa imediatamente seguinte e usa a mesma imagem, o seletor confere os limites em pixels antes de registrar a melhoria. Assim, uma caixa pequena demais para recortar não impede a primeira foto utilizável. O recorte de pixels só acontece para as fotos selecionadas. Para recortes com critérios independentes, use um seletor em cada ramo. Nas filas locais, uma atualização comum não substitui uma melhoria já enfileirada. Limites de memória e prazos de envio continuam valendo.
 
 ## Históricos espaciais e frequência de atualização {/* #spatial-histories */}
 

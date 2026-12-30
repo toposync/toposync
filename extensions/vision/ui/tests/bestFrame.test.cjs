@@ -14,6 +14,7 @@ for (const source of [
   "frontend/packages/pipeline-ui/select.ts", "frontend/src/util/i18n.ts", "frontend/src/util/pipelineOperatorTranslations.ts",
   "frontend/src/ui/streams/inspectionTranslations.ts", "frontend/src/ui/notifications/activityTranslations.ts",
   "frontend/src/ui/screens/pipelines/utils.ts", "frontend/src/ui/screens/pipelines/constants.ts",
+  "frontend/src/ui/screens/pipelines/editor/panels/panelInputPath.ts",
 ]) {
   modules["/" + source.replace(/\.tsx?$/, "")] = typescript.transpileModule(fs.readFileSync(path.join(root, source), "utf8"), {
     compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2022, jsx: typescript.JsxEmit.React, esModuleInterop: true },
@@ -50,16 +51,32 @@ async function mount(t, locale, width) {
     const { bestFrameTranslations } = load("/extensions/vision/ui/src/translations");
     const { BestFrameConfigCard } = load("/extensions/vision/ui/src/pipelines/BestFrame");
     const { ManualPanel } = load("/frontend/packages/pipeline-ui/ManualPanel");
+    const { panelInputPath } = load("/frontend/src/ui/screens/pipelines/editor/panels/panelInputPath");
     window.utils = load("/frontend/src/ui/screens/pipelines/utils");
     i18n.registerTranslations(bestFrameTranslations);
     i18n.setLocale(locale);
     function Editor() {
       const [config, editConfig] = React.useState({ input_artifact_name: "masked" });
-      const [upstreamOperators, move] = React.useState(["camera.source"]);
-      window.move = move;
+      const [{ operators: upstreamOperators, mode, edges }, setLocation] = React.useState({ operators: ["camera.source"] });
+      window.move = (operators, mode, edges) => setLocation({ operators, mode, edges });
+      const steps = [...upstreamOperators, "vision.best_frame"].map((operatorId, i) => ({
+        nodeId: String(i), operatorId, configText: JSON.stringify({ password: "private", emit_mode: mode }),
+      }));
+      const defs = Object.fromEntries(steps.map(({ operatorId }) => [operatorId, {
+        capabilities: ({ "camera.source": ["source"], "vision.track": ["split_stream"], "vision.detect": ["split_stream"],
+          "vision.group_events": ["split_stream"], "core.lifecycle_from_boolean": ["event"] })[operatorId] ?? [],
+        outputs: [{ name: "out", preserves_input_contract: true }],
+        ...(operatorId === "vision.detect" && { defaults: { emit_mode: "events" },
+          config_schema: { properties: { emit_mode: { enum: ["events", "annotate", "filter"] } } } }),
+      }]));
+      const inputPath = () => panelInputPath(steps, steps.length - 1, defs,
+        edges?.map(([source, target, targetPort = "in"]) => ({
+          data: { sourceNodeId: String(source), targetNodeId: String(target), sourcePort: "out", targetPort },
+        })));
+      window.inputPath = inputPath;
       window.restore = editConfig;
       window.config = config;
-      const panel = { config, editConfig, i18n, editors: {}, upstreamOperators, showAdvanced: true, openTelemetry: field => { window.field = field; } };
+      const panel = { config, editConfig, i18n, editors: { inputPath }, upstreamOperators, showAdvanced: true, openTelemetry: field => { window.field = field; } };
       return React.createElement(ManualPanel, { panel }, React.createElement(BestFrameConfigCard));
     }
     ReactDOM.createRoot(document.querySelector("#root")).render(React.createElement(Editor));
@@ -75,15 +92,17 @@ test("changing position suggests a strategy without rewriting settings on a narr
   await expect(page.getByText(/Janela de 500 ms/)).toBeVisible();
   await page.getByLabel("Região de avaliação").selectOption("full");
   const before = await saved();
-  await page.evaluate(() => window.move(["camera.source", "vision.detect"]));
+  await expect(page.getByText(/últimos 400 ms/)).toBeVisible();
+  await page.evaluate(() => window.move(["camera.source", "vision.detect"], "annotate"));
   await expect(page.getByRole("button", { name: /Selecionar cena detectada/ })).toBeVisible();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(await saved(), before);
   await page.getByRole("button", { name: /Selecionar cena detectada/ }).click();
   assert.equal((await saved()).target_fps, 2);
+  assert.equal((await saved()).maximum_age_ms, 1500);
   assert.equal((await saved()).emit_first, false);
   assert.equal((await saved()).region, "auto");
-  await page.evaluate(() => window.move(["camera.source", "vision.detect", "vision.track"]));
+  await page.evaluate(() => window.move(["camera.source", "vision.detect", "vision.track"], "annotate"));
   await page.getByRole("button", { name: /Escolher evidência/ }).click();
   await expect(rate).toHaveCount(0);
   await expect(page.getByLabel("Ganho mínimo")).toHaveValue("0.05");
@@ -102,6 +121,60 @@ test("changing position suggests a strategy without rewriting settings on a narr
     code: "best_frame_tracking_gap", details: { reason: "too_slow", related_node_id: "track_1" },
   }));
   assert.match(alert.message, /track_1.*encerrar/);
+});
+
+test("event output requires changing detector mode or moving the step before detection", async t => {
+  const page = await mount(t, "pt-BR", 320);
+  const button = page.getByRole("button", { name: /Selecionar cena detectada/ });
+  await page.evaluate(() => window.move(["camera.source", "vision.detect"]));
+  await expect(page.getByText(/mova esta etapa para antes do detector/)).toBeVisible();
+  await expect(button).toHaveCount(0);
+  await page.evaluate(() => window.move(["camera.source", "vision.detect"], "events"));
+  await expect(page.getByText(/annotate ou filter/)).toBeVisible();
+  await expect(button).toHaveCount(0);
+  await page.evaluate(() => window.move(["camera.source", "vision.detect"], "filter"));
+  await expect(button).toBeVisible();
+  assert.deepEqual(await page.evaluate(() => window.config), { input_artifact_name: "masked" });
+});
+
+test("topology suggestions follow the primary data path without exposing other settings", async t => {
+  const page = await mount(t, "en", 1024);
+  const scene = page.getByRole("button", { name: /Select a detected scene/ });
+  const topology = edges => page.evaluate(links => window.move(
+    ["vision.detect", "camera.source", "vision.track", "core.filter"], "annotate", links,
+  ), edges);
+  await topology([[1, 0], [0, 2], [0, 3], [2, 3, "side"], [3, 4]]);
+  await expect(scene).toBeVisible();
+  assert.deepEqual(await page.evaluate(() => JSON.parse(JSON.stringify(window.inputPath()))), [
+    { operatorId: "core.filter", capabilities: [] },
+    { operatorId: "vision.detect", capabilities: ["split_stream"], emitMode: "annotate" },
+    { operatorId: "camera.source", capabilities: ["source"] },
+  ]);
+  await topology([[1, 0], [0, 2], [0, 3], [2, 4]]);
+  await expect(page.getByRole("button", { name: /Choose evidence per passage/ })).toBeVisible();
+  await topology([[1, 0], [0, 2], [0, 3], [3, 4], [2, 4]]);
+  await expect(page.getByRole("button", { name: /Suggested here/ })).toHaveCount(0);
+  await page.evaluate(() => window.move(["vision.detect", "core.lifecycle_from_boolean"], "annotate"));
+  await expect(scene).toHaveCount(0);
+  await page.evaluate(() => window.move(["camera.source", "vision.detect"], "unpublished-value"));
+  await expect(scene).toHaveCount(0);
+  assert.equal(await page.evaluate(() => window.inputPath()[0].emitMode), undefined);
+});
+
+test("age defaults follow explicit profile changes while saved and custom limits are preserved", async t => {
+  const page = await mount(t, "en", 1024);
+  const goal = page.getByLabel("Goal");
+  const age = page.getByLabel("Maximum frame age (ms)");
+  await expect(age).toHaveValue("400");
+  await page.evaluate(() => window.restore({ strategy: "visual", maximum_age_ms: 1500 }));
+  await expect(age).toHaveValue("1500");
+  await age.fill("625");
+  await goal.selectOption("detections");
+  await expect(age).toHaveValue("625");
+  await age.fill("1500");
+  await goal.selectOption("visual");
+  assert.equal(await page.evaluate(() => window.config.maximum_age_ms), 400);
+  await expect(age).toHaveValue("400");
 });
 
 test("weights, thresholds and alert variants stay bound to the current profile", async t => {

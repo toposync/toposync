@@ -40,6 +40,8 @@ class Packet:
     artifacts: dict[str, Artifact] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
     parent_packet_id: str | None = None
+    # A non-replaceable update still obeys memory budgets, cancellation and send deadlines.
+    preserve_update: bool = False
 
     @classmethod
     def create(
@@ -52,6 +54,7 @@ class Packet:
         metadata: dict[str, Any] | None = None,
         parent_packet_id: str | None = None,
         packet_id: str | None = None,
+        preserve_update: bool = False,
     ) -> "Packet":
         sid = str(stream_id or "").strip()
         if not sid:
@@ -66,6 +69,7 @@ class Packet:
             artifacts=dict(artifacts or {}),
             metadata=dict(metadata or {}),
             parent_packet_id=(str(parent_packet_id).strip() if parent_packet_id else None),
+            preserve_update=preserve_update,
         )
 
     def with_artifact(self, artifact: Artifact) -> "Packet":
@@ -563,6 +567,7 @@ class BoundedChannel(Generic[T]):
     ) -> ChannelPutResult:
         timeout = _normalize_timeout(timeout_s)
         structural = _is_structural_item(item)
+        protected = structural or _is_preserved_update(item)
         if structural:
             # OPEN/CLOSE are structural: never drop due to queue pressure.
             # We also ignore timeouts for these so NodeExecutionContext.emit doesn't lose lifecycle edges.
@@ -581,7 +586,10 @@ class BoundedChannel(Generic[T]):
                 self._metrics.record_pressure("put_canceled")
                 return ChannelPutResult(status=QueueOperationStatus.CANCELED)
 
-            if not structural and not self._budget_can_reserve(envelope.artifact_bytes):
+            # A full slot may release its bytes. Protected sends wait for that slot
+            # and recheck the budget before enqueueing, under the same deadline.
+            waiting_for_slot = protected and self.depth >= self.maxsize
+            if not structural and not waiting_for_slot and not self._budget_can_reserve(envelope.artifact_bytes):
                 self._metrics.record_pressure("artifact_budget")
                 if self.drop_policy in {
                     DropPolicy.DROP_UPDATES,
@@ -607,7 +615,7 @@ class BoundedChannel(Generic[T]):
                 self._metrics.record_pressure("queue_full")
                 pass
 
-            if self.drop_policy == DropPolicy.DROP_NEWEST and not structural:
+            if self.drop_policy == DropPolicy.DROP_NEWEST and not protected:
                 self._metrics.dropped_newest += 1
                 self._metrics.record_pressure("drop_policy")
                 self._metrics.record_drop("drop_policy", artifact_bytes=envelope.artifact_bytes)
@@ -625,14 +633,14 @@ class BoundedChannel(Generic[T]):
                     self._metrics.dropped_oldest += dropped
                     self._metrics.record_pressure("drop_policy")
                     continue
-                if not structural:
-                    # Queue is full of structural items, so we can't drop anything safely.
+                if not protected:
+                    # Every buffered item is protected from replacement.
                     self._metrics.dropped_newest += 1
                     self._metrics.record_pressure("structural_backlog")
                     self._metrics.record_drop("structural_backlog", artifact_bytes=envelope.artifact_bytes)
                     return ChannelPutResult(status=QueueOperationStatus.DROPPED)
 
-            if self.drop_policy != DropPolicy.BLOCK and not structural:
+            if self.drop_policy != DropPolicy.BLOCK and not protected:
                 self._metrics.dropped_newest += 1
                 self._metrics.record_pressure("drop_policy")
                 self._metrics.record_drop("drop_policy", artifact_bytes=envelope.artifact_bytes)
@@ -726,7 +734,7 @@ class BoundedChannel(Generic[T]):
         return dropped, dropped_bytes
 
     def _drop_droppable(self, *, clear_all: bool, reason: str = "drop_policy") -> tuple[int, int]:
-        # Remove UPDATE packets first; never drop structural lifecycle packets.
+        # Skip lifecycle packets and non-replaceable updates.
         kept: list[_Envelope[T]] = []
         dropped = 0
         dropped_bytes = 0
@@ -736,7 +744,7 @@ class BoundedChannel(Generic[T]):
             except asyncio.QueueEmpty:
                 break
 
-            if _is_structural_item(env.item):
+            if _is_structural_item(env.item) or _is_preserved_update(env.item):
                 kept.append(env)
                 continue
 
@@ -961,6 +969,7 @@ class KeyedBoundedChannel(Generic[T]):
     ) -> ChannelPutResult:
         timeout = _normalize_timeout(timeout_s)
         structural = _is_structural_item(item)
+        protected = structural or _is_preserved_update(item)
         if structural:
             timeout = None
         deadline = time.monotonic() + timeout if timeout is not None else None
@@ -989,7 +998,10 @@ class KeyedBoundedChannel(Generic[T]):
                         self._metrics.record_pressure("drop_policy")
                         self._condition.notify_all()
 
-                if not structural and not self._budget_can_reserve(envelope.artifact_bytes):
+                # A full slot may release its bytes. Protected sends wait for that slot
+                # and recheck the budget before enqueueing, under the same deadline.
+                waiting_for_slot = protected and self.depth >= self.maxsize
+                if not structural and not waiting_for_slot and not self._budget_can_reserve(envelope.artifact_bytes):
                     self._metrics.record_pressure("artifact_budget")
                     if self.drop_policy in {
                         DropPolicy.DROP_UPDATES,
@@ -1022,7 +1034,7 @@ class KeyedBoundedChannel(Generic[T]):
                     self._condition.notify_all()
                     return ChannelPutResult(status=QueueOperationStatus.ACCEPTED)
 
-                if not structural and self.drop_policy == DropPolicy.DROP_NEWEST:
+                if not protected and self.drop_policy == DropPolicy.DROP_NEWEST:
                     self._metrics.dropped_newest += 1
                     self._metrics.record_pressure("drop_policy")
                     self._metrics.record_drop("drop_policy", artifact_bytes=envelope.artifact_bytes)
@@ -1043,13 +1055,13 @@ class KeyedBoundedChannel(Generic[T]):
                         self._metrics.record_pressure("drop_policy")
                         self._condition.notify_all()
                         continue
-                    if not structural:
+                    if not protected:
                         self._metrics.dropped_newest += 1
                         self._metrics.record_pressure("structural_backlog")
                         self._metrics.record_drop("structural_backlog", artifact_bytes=envelope.artifact_bytes)
                         return ChannelPutResult(status=QueueOperationStatus.DROPPED)
 
-                if not structural and self.drop_policy != DropPolicy.BLOCK:
+                if not protected and self.drop_policy != DropPolicy.BLOCK:
                     self._metrics.dropped_newest += 1
                     self._metrics.record_pressure("drop_policy")
                     self._metrics.record_drop("drop_policy", artifact_bytes=envelope.artifact_bytes)
@@ -1207,7 +1219,7 @@ class KeyedBoundedChannel(Generic[T]):
         dropped_bytes = 0
         kept_bytes = 0
         for env in queue:
-            if _is_structural_item(env.item):
+            if _is_structural_item(env.item) or _is_preserved_update(env.item):
                 kept.append(env)
                 kept_bytes += int(env.artifact_bytes)
                 continue
@@ -1252,7 +1264,7 @@ class KeyedBoundedChannel(Generic[T]):
             if not queue:
                 continue
             for env in queue:
-                if _is_structural_item(env.item):
+                if _is_structural_item(env.item) or _is_preserved_update(env.item):
                     continue
                 ts = int(env.enqueued_monotonic_ns)
                 if oldest_ts is None or ts < oldest_ts:
@@ -1338,6 +1350,10 @@ def _normalize_timeout(timeout_s: float | None) -> float | None:
     if not math.isfinite(timeout) or timeout < 0:
         raise ValueError("timeout_s must be >= 0 and finite")
     return timeout
+
+
+def _is_preserved_update(item: Any) -> bool:
+    return isinstance(item, Packet) and item.preserve_update is True
 
 
 def _is_structural_item(item: Any) -> bool:

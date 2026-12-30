@@ -9,8 +9,9 @@ import cv2
 import numpy as np
 import pytest
 from toposync_ext_vision.pipelines.schemas import BestFrameConfig
-from toposync_ext_vision.processing.frame_quality import evaluate_frame
+from toposync_ext_vision.processing.frame_quality import crop_eligibility_problem, evaluate_frame
 from toposync_ext_vision.processing.tasks.best_frame import BestFrameRuntime
+from toposync_ext_vision.processing.tasks.crop_objects import VisionCropObjectsRuntime
 
 from toposync.runtime.pipelines.image_geometry import image_geometry, transformed_geometry
 from toposync.runtime.pipelines.runtime import Artifact, Lifecycle, Packet
@@ -275,6 +276,68 @@ def test_invalid_or_unrelated_crop_metadata_excludes_evidence(failure):
         "invalid_geometry",
         "image_capture_mismatch",
     )
+
+
+@pytest.mark.parametrize(
+    "config, origin, expected",
+    [
+        ({}, 16, False),
+        ({"padding_ratio": 0.5}, 16, True),
+        ({"padding_ratio": 0.5}, 0, False),
+        ({"padding_ratio": 0.5, "min_crop_size_px": 9}, 16, False),
+        ({"padding_ratio": 0, "min_crop_size_px": 4}, 16, True),
+        ({"preserve_scene": True, "min_crop_size_px": 64}, 16, True),
+        ({"bbox_field": "person.bbox01", "fallback_to_detections": False}, 16, False),
+    ],
+)
+def test_preflight_matches_actual_crop_without_copying_pixels(config, origin, expected):
+    pixels = np.arange(64 * 64, dtype=np.uint8).reshape((64, 64))
+    original = pixels.copy()
+    box = [origin / 64] * 2 + [(origin + 4) / 64] * 2
+    current = packet(pixels, subject={"bbox01": box})
+    crop = VisionCropObjectsRuntime({"output_artifact_name": "evidence", **config})
+    problem = crop_eligibility_problem(
+        current, BestFrameConfig(strategy="passage"), (crop.input_requirement,)
+    )
+    assert (problem is None) is expected
+    if not expected:
+        assert problem == ("invalid_subject" if "bbox_field" in config else "crop_too_small")
+    result = asyncio.run(crop.process_packet(current, None))
+    assert bool(result) is expected
+    if config.get("preserve_scene"):
+        assert result[0].artifacts["evidence"].data is pixels
+    np.testing.assert_array_equal(pixels, original)
+
+
+def test_preflight_ignores_other_artifacts_and_scoring_only():
+    current = packet(np.zeros((96, 96), np.uint8), subject={"bbox01": BOX})
+    current = current.with_artifact(Artifact("other", np.zeros((32, 32), np.uint8)))
+    requirement = VisionCropObjectsRuntime(
+        {"input_artifact_name": "other", "min_crop_size_px": 32}
+    ).input_requirement
+    assert (
+        crop_eligibility_problem(
+            current, BestFrameConfig(strategy="passage"), (object(), requirement)
+        )
+        is None
+    )
+    score = BestFrameConfig(strategy="passage", input_artifact_name="other", policy="score_only")
+    assert crop_eligibility_problem(current, score, (requirement,)) is None
+
+
+def test_preflight_reprojects_after_an_image_crop():
+    box = [0.25, 0.25, 0.50, 0.50]
+    current = packet(np.zeros((128, 128), np.uint8), subject={"bbox01": box})
+    # The detail covers only the last 4 pixels of the original 32-pixel subject.
+    current = current.with_artifact(
+        Artifact(
+            "detail", np.zeros((128, 68), np.uint8), metadata={"bbox01_total": [60 / 128, 0, 1, 1]}
+        )
+    )
+    config = BestFrameConfig(strategy="passage", input_artifact_name="detail")
+    crop = VisionCropObjectsRuntime({"input_artifact_name": "detail"})
+    assert crop_eligibility_problem(current, config, (crop.input_requirement,)) == "crop_too_small"
+    assert not asyncio.run(crop.process_packet(current, None))
 
 
 def captured_packet(sequence=1):

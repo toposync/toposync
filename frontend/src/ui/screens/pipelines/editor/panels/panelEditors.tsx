@@ -5,6 +5,7 @@ import type { CameraAreaOption } from "../../types";
 import { buildArtifactSuggestions, buildYoloCategoryOptions } from "../../constants";
 import { FilterExpressionEditor } from "./FilterExpressionEditor";
 import type { FilterExpressionUpstreamContext } from "./filterExpressionContext";
+import type { panelInputPath } from "./panelInputPath";
 import type { PipelineStepPreviewResolution } from "./pipelineStepSnapshots";
 import {
   CropRectangleDrawModal, MotionMaskDrawModal, PerspectiveCropDrawModal,
@@ -52,6 +53,7 @@ export const panelControls = {
 
 export type PanelEditors = typeof panelControls & {
   upstream: () => FilterExpressionUpstreamContext;
+  inputPath?: () => ReturnType<typeof panelInputPath>;
   preview: { enabled: true } | Extract<PipelineStepPreviewResolution, { enabled: false }>;
   bound: { cameraId: string; sourceId: string } | null;
   contexts: CameraContextsResponse | null;

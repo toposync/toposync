@@ -4,15 +4,27 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+import cv2
 import numpy as np
 import pytest
+from toposync_ext_vision.pipelines.operators import register_vision_pipeline_operators
+from toposync_ext_vision.processing.tasks import crop_objects
+from toposync_ext_vision.processing.tasks.best_frame import BestFrameRuntime
+from toposync_ext_vision.processing.tasks.crop_objects import VisionCropObjectsRuntime
 
+from toposync.runtime.config_store import Pipeline
+from toposync.runtime.pipelines import (
+    OperatorRegistry,
+    PipelineGraphCompiler,
+    PipelineRuntime,
+    SourceOperatorRuntime,
+    register_builtin_operators,
+)
 from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies
 from toposync.runtime.pipelines.operators_sinks import NotifyRuntime, StoreImagesRuntime
 from toposync.runtime.pipelines.runtime import Artifact, Lifecycle, Packet
 from toposync.runtime.pipelines.storage import PipelineStorageManager
-from toposync_ext_vision.processing.tasks.best_frame import BestFrameRuntime
-from toposync_ext_vision.processing.tasks.crop_objects import VisionCropObjectsRuntime
+from toposync.runtime.pipelines.templates import build_pipeline_graph_v2
 
 
 async def run_blocking(function, *args, concurrency_key=None, **kwargs):
@@ -48,6 +60,125 @@ def observation(lifecycle, index, *, stored=None, confidence=0.9, size=0.25):
 
 def entry(path, timestamp, confidence=0.5):
     return {"rel_path": path, "stored_ts_ms": timestamp, "confidence": confidence}
+
+
+def test_bad_crop_projection_keeps_the_passage_open_for_a_later_frame():
+    selector = BestFrameRuntime({"strategy": "passage"})
+    crop = VisionCropObjectsRuntime({})
+    context = SimpleNamespace(**vars(CONTEXT), downstream_requirements=(crop.input_requirement,))
+    image = Artifact("main", np.full((96, 96, 3), 110, np.uint8))
+    first = observation(Lifecycle.OPEN, 1).with_artifact(image)
+    first.payload["frame_warp"] = {
+        "output_artifact_name": "main",
+        "kind": "perspective",
+        "homography": np.eye(3).tolist(),
+        "source_frame_width": 10**400,  # Invalid dimension cannot be projected to float.
+        "source_frame_height": 96,
+        "dest_frame_width": 96,
+        "dest_frame_height": 96,
+    }
+    [opening] = asyncio.run(selector.process_packet(first, context))
+    assert opening.lifecycle == Lifecycle.OPEN and not opening.artifacts
+    assert opening.payload["best_frame"]["reason"] == "invalid_geometry"
+    second = observation(Lifecycle.UPDATE, 2).with_artifact(image)
+    [update] = asyncio.run(selector.process_packet(second, context))
+    assert update.payload["best_frame"]["selected"] and update.artifacts["main"].data is image.data
+
+
+def test_crop_rejects_tiny_open_before_advancing_the_record(tmp_path):
+    """The second observation gains only 0.032 but produces the first usable photograph."""
+
+    async def scenario():
+        first = np.full((96, 96, 3), 110, np.uint8)
+        second = np.full_like(first, 128)
+        packets = iter(
+            [
+                observation(Lifecycle.OPEN, 1, size=0.04).with_artifact(Artifact("main", first)),
+                observation(Lifecycle.UPDATE, 2, size=0.20).with_artifact(Artifact("main", second)),
+                observation(Lifecycle.CLOSE, 3),
+            ]
+        )
+
+        class Source(SourceOperatorRuntime):
+            async def produce(self, context):
+                return next(packets, None)
+
+        registry = OperatorRegistry()
+        register_builtin_operators(registry)
+        register_vision_pipeline_operators(registry)
+        registry.register_operator(
+            operator_id="test.subject",
+            outputs=[{"name": "out"}],
+            capabilities=["source"],
+            runtime_factory=lambda *_: Source(),
+        )
+        steps = [
+            ("source", "test.subject", {}),
+            ("choose", "vision.best_frame", {"strategy": "passage"}),
+            (
+                "crop",
+                "vision.crop_objects",
+                {
+                    "output_artifact_name": "evidence",
+                    "missing_policy": "pass_through",
+                    "fallback_to_detections": False,
+                },
+            ),
+            ("store", "core.store_images", {"format": "png", "input_artifact_name": "evidence"}),
+            (
+                "notify",
+                "core.notify",
+                {"input_artifact_name": "evidence", "stored_image_policy": "latest_for_input"},
+            ),
+        ]
+        graph = build_pipeline_graph_v2(
+            graph_uid="evidence",
+            nodes=[{"id": uid, "operator": op, "config": cfg} for uid, op, cfg in steps],
+            edges=[
+                {
+                    "from": {"node": a[0], "port": "out"},
+                    "to": {"node": b[0], "port": "in"},
+                    "queue": {"max_items": 4, "drop_policy": "block"},
+                }
+                for a, b in zip(steps, steps[1:])
+            ],
+        )
+        compiled = PipelineGraphCompiler(registry).compile_pipeline(
+            Pipeline(name="passage", graph=graph)
+        )
+        files = tmp_path / "files"
+        manager = PipelineStorageManager(data_dir=tmp_path, files_dir=files)
+        closed = asyncio.Event()
+
+        async def notify(**data):
+            if data["payload"]["status"] == "closed":
+                closed.set()
+
+        write = AsyncMock(side_effect=notify)
+        runtime = PipelineRuntime(
+            compiled=compiled,
+            registry=registry,
+            dependencies=PipelineRuntimeDependencies(
+                files_dir=files, pipeline_storage_manager=manager, notifications_upsert=write
+            ),
+        )
+        try:
+            with patch.object(
+                crop_objects, "_crop_bbox01", wraps=crop_objects._crop_bbox01
+            ) as crop_spy:
+                await runtime.start()
+                await asyncio.wait_for(closed.wait(), timeout=3)
+                assert crop_spy.call_count == 1
+            final = write.await_args.kwargs
+            stored = cv2.imread(str(files / final["image_path"]))
+            assert stored is not None and np.all(stored == 128)
+            assert len(list(files.rglob("*.png"))) == 1
+            assert np.all(first == 110) and np.all(second == 128)
+        finally:
+            await runtime.stop()
+            manager.close()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("shutdown", [False, True])
@@ -280,6 +411,74 @@ def test_passage_stores_only_improvements_and_closes_with_lower_confidence_winne
             await selector.shutdown()
             await notify.shutdown()
             await legacy.shutdown()
+            manager.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("slow_after", ["selection", "crop", "store"])
+def test_selected_update_reaches_notification_through_a_slow_latest_only_channel(tmp_path, slow_after):
+    from toposync.runtime.pipelines.runtime import BoundedChannel, DropPolicy, QueueOperationStatus
+
+    async def scenario():
+        files = tmp_path / "files"
+        manager = PipelineStorageManager(data_dir=tmp_path, files_dir=files)
+        write = AsyncMock()
+        deps = PipelineRuntimeDependencies(
+            files_dir=files, pipeline_storage_manager=manager, notifications_upsert=write
+        )
+        selector = BestFrameRuntime({"strategy": "passage", "weights": {"size": 1}})
+        crop = VisionCropObjectsRuntime(
+            {
+                "output_artifact_name": "evidence",
+                "missing_policy": "pass_through",
+                "fallback_to_detections": False,
+            }
+        )
+        store = StoreImagesRuntime({"format": "png", "input_artifact_name": "evidence"}, deps)
+        notify = NotifyRuntime(
+            {"stored_image_policy": "latest_for_input", "input_artifact_name": "evidence"}, deps
+        )
+        context = SimpleNamespace(
+            **vars(CONTEXT), metrics=SimpleNamespace(error_count=0), logger=Mock()
+        )
+        stages = [selector, crop, store]
+        boundary = {"selection": 1, "crop": 2, "store": 3}[slow_after]
+        queue = BoundedChannel(name=slow_after, maxsize=1, drop_policy=DropPolicy.LATEST_ONLY)
+
+        async def send(lifecycle, index, size):
+            packet = observation(lifecycle, index, size=size)
+            if lifecycle != Lifecycle.CLOSE:
+                packet = packet.with_artifact(
+                    Artifact("main", data=np.full((96, 96, 3), 40 * index, dtype=np.uint8))
+                )
+            for stage in stages[:boundary]:
+                [packet] = await stage.process_packet(packet, context)
+            return await queue.put(packet, timeout_s=0)
+
+        async def consume():
+            packet = (await queue.get(timeout_s=0)).item
+            for stage in stages[boundary:]:
+                [packet] = await stage.process_packet(packet, context)
+            await notify.process_packet(packet, context)
+
+        try:
+            assert (await send(Lifecycle.OPEN, 1, 0.2)).accepted
+            await consume()
+            assert (await send(Lifecycle.UPDATE, 2, 0.6)).accepted
+            assert (await send(Lifecycle.UPDATE, 3, 0.6)).status == QueueOperationStatus.DROPPED
+            await consume()
+            assert (await send(Lifecycle.CLOSE, 4, 0.6)).accepted
+            await consume()
+            final = write.await_args.kwargs
+            images = final["payload"]["stored_images"]["evidence"]
+            assert [image["stored_ts_ms"] for image in images] == [1000, 2000]
+            assert final["payload"]["status"] == "closed"
+            assert final["image_path"] == images[1]["rel_path"]
+            assert (files / final["image_path"]).is_file()
+        finally:
+            await selector.shutdown()
+            await notify.shutdown()
             manager.close()
 
     asyncio.run(scenario())

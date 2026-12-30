@@ -5,6 +5,8 @@ import type { PipelineOperatorPanel } from "@toposync/plugin-api";
 import "./HumanMotionPanels.css";
 import { panelControls, PanelPreview } from "./panelEditors";
 import { buildFilterExpressionUpstreamContext } from "./filterExpressionContext";
+import { panelInputPath } from "./panelInputPath";
+import type { TopologyEdge } from "../../topology/topologyTypes";
 import { buildPipelineStepPreviewRequest, resolveBoundCropCameraSource, referenceFromPreview } from "./pipelineStepSnapshots";
 import { usePipelineReferenceCapture } from "./pipelineReferenceCapture";
 
@@ -31,6 +33,7 @@ type Props = {
   step: InteractiveStep;
   index: number;
   steps: InteractiveStep[];
+  topologyEdges?: readonly TopologyEdge[];
   operatorsById: Record<string, PipelineOperatorDefinition>;
   config: Record<string, unknown>;
   pipelineName: string | null;
@@ -163,6 +166,9 @@ function ExtensionPanel(props: Props & { panel: PipelineOperatorPanel }) {
   const upstream = React.useCallback(() => buildFilterExpressionUpstreamContext(
     props.steps, props.index, props.operatorsById,
   ), [props.steps, props.index, props.operatorsById]);
+  const inputPath = React.useCallback(() => panelInputPath(
+    props.steps, props.index, props.operatorsById, props.topologyEdges,
+  ), [props.steps, props.index, props.operatorsById, props.topologyEdges]);
   const editable = !props.readOnly;
   const active = React.useRef(false);
   React.useLayoutEffect(() => {
@@ -183,7 +189,7 @@ function ExtensionPanel(props: Props & { panel: PipelineOperatorPanel }) {
       availableOperators: Object.keys(props.operatorsById),
       openProcessingServers: props.onOpenProcessingServers,
       editors: {
-        ...panelControls, upstream, bound,
+        ...panelControls, upstream, inputPath, bound,
         preview: preview.enabled ? { enabled: true } : preview,
         contexts: props.activeCameraContexts, contextError: props.activeCameraContextsError,
         areas: props.cameraAreaOptions,

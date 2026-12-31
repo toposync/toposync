@@ -111,6 +111,12 @@ async function mockLiveViews(page) {
 }
 
 test.beforeEach(async ({ page }) => {
+  const composition = { id: "rendering-fixture", name: "Rendering fixture", elements: [] };
+  await page.route(/\/api\/composition$/, route => route.fulfill({ json: composition }));
+  await page.route(/\/api\/compositions$/, route => route.fulfill({ json: {
+    active_composition_id: composition.id,
+    compositions: [{ id: composition.id, name: composition.name }],
+  } }));
   await mockLiveViews(page);
   await page.addInitScript(() => {
     localStorage.setItem("toposync.locale", "en");

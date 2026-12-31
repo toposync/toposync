@@ -338,7 +338,9 @@ function notificationHistoryRefreshMode(filter: NotificationsFilter, resolvedOnS
 }
 
 function mergeNotification(existing: Notification | undefined, incoming: Notification): Notification {
+  incoming = withoutEphemeralImage(incoming);
   if (!existing) return incoming;
+  existing = withoutEphemeralImage(existing);
   // A page or individual request can finish after a newer stream event.
   const stale = parseIsoMillis(incoming.updatedAt) < parseIsoMillis(existing.updatedAt);
   return {

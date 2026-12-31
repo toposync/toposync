@@ -132,7 +132,7 @@ test('observed framing expires locally and requires explicit source and arrival 
 
 test('priority policy renders translated stable defaults and saves only an explicit choice', () => {
   const { PolicyStep } = load('settings/PtzAttentionWizard.tsx', {
-    './PanoramaAttentionFields': {}, './SubModal': {},
+    '../api': {}, './PanoramaAttentionFields': {}, './SubModal': {},
   }, '\nexport { PolicyStep };');
   for (const language of ['pt-BR', 'en']) {
     const changes = [];

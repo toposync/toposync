@@ -97,6 +97,10 @@ const react = require('react');
 const empty = { en: {}, 'pt-BR': {} };
 const { i18n } = load('../src/util/i18n.ts', {
   react,
+  '../ui/screens/pipelines/metricsTranslations': { metricsTranslations: empty },
+  '../ui/screens/pipelines/flowListTranslations': { flowListTranslations: empty },
+  '../ui/activity/captureTranslations': { captureTranslations: empty },
+  '../ui/activity/spatialTranslations': { spatialTranslations: empty },
   './pipelineOperatorTranslations': { pipelineOperatorTranslations: empty },
   '../ui/streams/inspectionTranslations': { inspectionTranslations: empty },
   '../ui/notifications/activityTranslations': { activityTranslations },
@@ -166,7 +170,7 @@ test('switching languages updates notification instructions, accessible region a
 test('the selected camera, area and calendar dates survive a language change in history', () => {
   const { HistoryLocationFilter } = load('../src/ui/notifications/HistoryLocationFilter.tsx', imports);
   const { HistoryPeriodFilter } = load('../src/ui/notifications/HistoryPeriodFilter.tsx', {
-    ...imports, '../../util/notificationPeriod':load('../src/util/notificationPeriod.ts'),
+    ...imports, '../Icon': { Icon: () => null }, '../../util/notificationPeriod':load('../src/util/notificationPeriod.ts'),
   });
   const filter = { dataFilter:{camera_id:'cam',area_id:'area'}, period:{preset:'custom',start:'2026-12-01',end:'2026-12-12'} };
   const locations = { options:[[{value:'cam',label:'Garagem & Pátio'}],[{value:'area',label:'Faixa {{local}}'}]],failed:[false,false] };

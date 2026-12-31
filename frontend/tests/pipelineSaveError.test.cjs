@@ -20,7 +20,7 @@ function visit(node) {
   if (ts.isVariableDeclaration(node) && ["resolveGraphFromActiveMode", "validateResolvedGraph", "handleSave", "applyTopologyGraphChange", "pipelineStorageLimitBytes", "updatePipelineStorageLimitBytes"].includes(node.name.getText(ast))) {
     handlers[node.name.getText(ast)] = node.initializer.getText(ast);
   }
-  if (ts.isConditionalExpression(node) && node.condition.getText(ast) === "isAggregateHome" && node.getText(ast).includes('className="pipelinesEditorInner"')) {
+  if (ts.isConditionalExpression(node) && node.condition.getText(ast) === "isCatalog" && node.getText(ast).includes('className="pipelinesEditorInner"')) {
     editorExpression = node.getText(ast);
   }
   ts.forEachChild(node, visit);
@@ -62,7 +62,7 @@ function harness({ validationFailure = false, saveFailure = false, draftPresent 
   const noop = () => {};
   const context = {
     useCallback: (callback) => callback, useMemo: (callback) => callback(),
-    React, Date, isAggregateHome: false, loading: false, error: null,
+    React, Date, isCatalog: false, loading: false, error: null,
     reviewingFlow: false, editingFlow: null, reviewGraph: graph,
     draft: draftPresent ? { name: "unsaved-pose", enabled: true, processing_server_id: "local", graph: { nodes: [], edges: [] } } : null,
     selected: { enabled: true }, executionObservation: null,

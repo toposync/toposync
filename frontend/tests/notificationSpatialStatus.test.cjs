@@ -10,11 +10,17 @@ const source = fs.readFileSync(path.resolve(__dirname, "../src/ui/notifications/
 const compiled = ts.transpileModule(source, { compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true,
 } }).outputText;
+const trail = {};
+const trailSource = fs.readFileSync(path.resolve(__dirname, "../src/ui/notifications/screenTrail.ts"), "utf8");
+new Function("exports", "require", ts.transpileModule(trailSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(trail, require);
 const rendererModule = { exports: {} };
 const unexpectedActivity = () => assert.fail("Tracking must not invoke the separate activity renderer");
 new Function("require", "module", "exports", compiled)(name => {
   if (name === "@toposync/plugin-api") return { resolveToposyncUrl: url => url };
   if (name === "../../util/i18n") return { i18n: { t: key => key } };
+  if (name === "./screenTrail") return trail;
   if (name === "./ActivityView") return { ActivitySummary: unexpectedActivity, ActivityView: unexpectedActivity };
   if (name === "./activityOverlay") return { createActivity2DOverlay: unexpectedActivity, createActivity3DOverlay: unexpectedActivity };
   return require(name);
@@ -51,15 +57,16 @@ test("recovery preserves the pin but does not draw through a mapping gap in 2D o
     const overlay3D = renderer.create3DOverlay({ compositionId: "yard", THREE }, record, actions);
     function assertSeparateSegments() {
       assert.equal(overlay3D.object.visible, true);
-      const lines = overlay3D.object.children.find(child => child.isLineSegments);
+      const lines = overlay3D.object.children.find(child => child.isLineSegments2);
       assert.ok(lines, "recovery must draw independent line segments");
       const { geometry } = lines;
-      // Only the draw range of the preallocated buffer is visible. Each pair forms one line.
-      assert.deepEqual(geometry.drawRange, { start: 0, count: 4 });
-      const positions = geometry.getAttribute("position");
-      const vertex = index => [positions.getX(index), positions.getZ(index)];
-      assert.deepEqual([vertex(0), vertex(1)], [[0, 1], [1, 1]]);
-      assert.deepEqual([vertex(2), vertex(3)], [[10, 1], [11, 1]], "old segment must not be connected to recovery");
+      assert.equal(geometry.instanceCount, 2);
+      const segment = index => ["instanceStart", "instanceEnd"].map(name => {
+        const positions = geometry.getAttribute(name);
+        return [positions.getX(index), positions.getZ(index)];
+      });
+      assert.deepEqual(segment(0), [[0, 1], [1, 1]]);
+      assert.deepEqual(segment(1), [[10, 1], [11, 1]], "old segment must not be connected to recovery");
     }
     assertSeparateSegments();
     assert.match(renderToStaticMarkup(renderNotificationSpatialStatus(record)), /spatial.partial/);

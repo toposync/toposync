@@ -4,14 +4,15 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
 const ts = require("typescript");
+const { notificationStateSource, activeTimeRange, isLivePeriod } = require("./notificationStateHarness.cjs");
 const filename = path.resolve(__dirname, "../src/ui/App.tsx");
 const source = fs.readFileSync(filename, "utf8");
 const ast = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const names = new Set(["notificationHistoryRefreshMode","notificationMatchesDataFilter", "notificationMatchesFilter", "mergeNotificationPage", "upsertNotificationInState", "notificationFiltersEqual", "notificationFilterFacetsEqual", "stringArraysEqual"]);
 const functions = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.has(node.name?.text));
-const context = {Date, withoutEphemeralImage: value => value, sortNotificationIdsByCreatedDesc: ids => [...ids].sort(), asRecord: value => value && typeof value === "object" ? value : {}, notificationPriority: () => "medium"};
+const context = {activeTimeRange, isLivePeriod, Date, withoutEphemeralImage: value => value, sortNotificationIdsByCreatedDesc: ids => [...ids].sort(), asRecord: value => value && typeof value === "object" ? value : {}, notificationPriority: () => "medium"};
 vm.createContext(context);
-vm.runInContext(ts.transpileModule(functions.map(node => node.getText(ast)).join("\n"),
+vm.runInContext(ts.transpileModule(notificationStateSource(ast) + "\n" + functions.map(node => node.getText(ast)).join("\n"),
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
 test("realtime metadata filter agrees with persisted lexical search", () => {
   const notification = {type: "pipelines.event",title:"Gato observado",description:"Bebedouro",
@@ -106,10 +107,12 @@ test("private selection with empty semantic query retains literal pagination", (
 
 const apiFilename = path.resolve(__dirname, "../src/util/api.ts");
 const apiAst = ts.createSourceFile(apiFilename, fs.readFileSync(apiFilename,"utf8"), ts.ScriptTarget.Latest, true);
-const listFunction = apiAst.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "listNotifications");
+const listSource = apiAst.statements.filter(node => ts.isFunctionDeclaration(node) &&
+  ["listNotifications", "appendNotificationSelection"].includes(node.name?.text))
+  .map(node => node.getText(apiAst).replace("export ", "")).join("\n");
 function listContext(fetch, resolveToposyncUrl = url => url) {
   const value = {fetchToposync: (url, init) => fetch(resolveToposyncUrl(url), init), URLSearchParams}; vm.createContext(value);
-  vm.runInContext(ts.transpileModule(listFunction.getText(apiAst).replace("export ",""), {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,value);
+  vm.runInContext(ts.transpileModule(listSource, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,value);
   return value;
 }
 test("private endpoint preserves filters and never falls through to public history on error", async () => {

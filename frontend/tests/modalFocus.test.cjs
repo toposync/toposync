@@ -255,6 +255,7 @@ test("actual image-viewer portal traps above a modal, restores focus and preserv
   let cursor = 0, closeCalls = 0, exitCalls = 0, selected = 0;
   const React = {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    useState: value => [value, () => {}],
     useCallback: (fn) => fn,
     useRef(value) { const index = cursor++; return refs[index] ??= { current: value }; },
     useLayoutEffect(fn, dependencies) {

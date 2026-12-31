@@ -442,9 +442,11 @@ for (const order of ["page first", "write first", "page expires before write"]) 
   await page.route("**/api/notifications/viewed/selection?**", route => { writeRequest = route; });
   await page.goto("/");
   await expect(page.getByText("2 in this period · 2 not viewed")).toBeVisible();
-  await page.getByRole("button", { name: "Mark results as viewed" }).click();
+  // Pointer input also enables automatic pagination when the sentinel is visible.
+  // Keep both requests under the test's control while exercising keyboard activation.
+  await page.getByRole("button", { name: "Mark results as viewed" }).press("Enter");
   await expect.poll(() => Boolean(writeRequest)).toBe(true);
-  await page.getByRole("button", { name: "Load more alerts" }).click();
+  await page.getByRole("button", { name: "Load more alerts" }).press("Enter");
   await expect.poll(() => Boolean(pageRequest)).toBe(true);
   const finishPage = async () => {
     await pageRequest.fulfill({ json: { notifications: [records[0]], next_cursor: null } });

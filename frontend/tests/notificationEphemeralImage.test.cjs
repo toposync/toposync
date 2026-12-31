@@ -3,6 +3,7 @@ const { test } = require("node:test");
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
 const ts = require("typescript");
 const filename = path.resolve(__dirname, "../src/ui/notifications/ephemeralImage.ts");
+const { notificationStateSource, activeTimeRange, isLivePeriod } = require("./notificationStateHarness.cjs");
 const context = { exports: {}, atob, performance, Date, setTimeout, clearTimeout };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(filename, "utf8"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -143,9 +144,9 @@ test("real JPEG and WebP encoded dimensions are accepted without changing bytes"
 test("actual App list/page reducers strip pixels even if a server includes them", () => {
   const source = ts.createSourceFile("App.tsx", fs.readFileSync(path.resolve(__dirname, "../src/ui/App.tsx"), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const functions = ["asRecord", "notificationMatchesDataFilter", "upsertNotificationInState", "mergeNotificationPage"].map(name => source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(source));
-  const app = { withoutEphemeralImage, notificationMatchesFilter: () => true,
+  const app = { activeTimeRange, isLivePeriod, withoutEphemeralImage, notificationMatchesFilter: () => true,
     sortNotificationIdsByCreatedDesc: ids => [...ids] };
-  vm.runInNewContext(ts.transpileModule(functions.join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, app);
+  vm.runInNewContext(ts.transpileModule(notificationStateSource(source) + "\n" + functions.join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, app);
   const n = notification(), poisoned = { byId: { selected: n }, visibleIds: ["selected"] };
   for (const state of [app.upsertNotificationInState(poisoned, n, {}), app.mergeNotificationPage(poisoned, [n], { replaceVisible: true, filter: {} })]) {
     assert.equal(state.byId.selected.ephemeralImage, undefined);
@@ -167,7 +168,7 @@ function selectedStreamHarness() {
   let state = { byId: {}, visibleIds: [] }, lease = null, resolveHistory, eventSource, timerId = 0;
   const timers = new Map();
   const invalidations = [];
-  const app = { AbortController, Event, window: { dispatchEvent: event => invalidations.push(event.type) }, console: { warn() {} }, backendAvailable: true, activeNotificationId: "selected",
+  const app = { activeTimeRange, isLivePeriod, AbortController, Event, window: { dispatchEvent: event => invalidations.push(event.type) }, console: { warn() {} }, backendAvailable: true, activeNotificationId: "selected",
     withoutEphemeralImage, notificationMatchesFilter: () => true, sortNotificationIdsByCreatedDesc: ids => [...ids],
     notificationsFilterRef: { current: {} }, activeImageSessionRef: { current: null }, activeNotificationFetchAbortRef: { current: null },
     setNotificationsState: updater => { state = updater(state); },
@@ -183,7 +184,7 @@ function selectedStreamHarness() {
     resolveToposyncUrl: url => `/ingress/test${url}`,
     EventSource: class { constructor(url) { this.url = url; eventSource = this; } close() { this.closed = true; } },
   };
-  vm.runInNewContext(ts.transpileModule(`${reducer}\nconst upsertNotification = ${upsert};\nthis.executeEffect = ${effect};\nthis.upsert = upsertNotification;`, {
+  vm.runInNewContext(ts.transpileModule(`${notificationStateSource(source)}\n${reducer}\nconst upsertNotification = ${upsert};\nthis.executeEffect = ${effect};\nthis.upsert = upsertNotification;`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText, app);
   const cleanup = app.executeEffect();
@@ -243,6 +244,7 @@ test("global stream invalidation cancels stale reads and coalesces resync withou
   let stream, timerId = 0, abortedLists = 0, clearedPixels = 0, revision = 0;
   let state = { byId: { private: {} }, visibleIds: ["private"] }, selected = "private", history = {};
   const app = {
+    AbortController, selectedId: { current: selected }, invalidateCount() {}, resetOutside() {},
     backendAvailable: true, firstSpacePending: false, console: { warn() {} }, Event,
     EventSource: class { constructor() { stream = this; } close() { this.closed = true; } },
     window: { addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name),
@@ -269,7 +271,12 @@ test("global stream invalidation cancels stale reads and coalesces resync withou
   assert.equal(timers.size, 1);
   const callback = [...timers.values()][0]; timers.clear(); callback();
   assert.equal(revision, 1); assert.equal(timers.size, 0);
-  stream.onerror({}); assert.equal(timers.size, 0, "disconnect clears without starting polling");
+  stream.onerror({});
+  stream.onerror({});
+  assert.equal(timers.size, 1, "disconnects coalesce into one authorized refresh");
+  const refresh = [...timers.values()][0]; timers.clear(); refresh();
+  assert.equal(revision, 2);
+  assert.equal(timers.size, 0, "refresh does not start polling");
   cleanup(); assert.equal(stream.closed, true); assert.equal(listeners.size, 0);
 });
 

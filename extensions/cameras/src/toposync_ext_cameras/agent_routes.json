@@ -51,6 +51,7 @@
     "POST /api/cameras/cameras/{camera_id}/rtsp/probe"
   ],
   "internal": [
+    "GET /api/cameras/providers",
     "GET /api/cameras/cameras/{camera_id}/sources/{source_id}/optical-points",
     "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/optical-points",
     "POST /api/cameras/cameras/{camera_id}/sources/{source_id}/optical-points/{binding_id}/prepare",

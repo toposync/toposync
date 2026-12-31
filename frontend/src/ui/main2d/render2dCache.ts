@@ -1,3 +1,4 @@
+import { renderSnapshot, waitForRenderTask } from "./prepareCapture";
 import { effectTargetsFor } from "./effectTargets";
 import { fileExists } from "./renderFileExists";
 import { stableStringify } from "./shared";
@@ -354,27 +355,6 @@ function hideNonLightRenderables(object: THREE.Object3D): void {
   });
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  throwIfAborted(signal);
-  return new Promise((resolve, reject) => {
-    let timeoutId: number | null = null;
-    let handleAbort: () => void = () => undefined;
-    const cleanup = () => {
-      if (timeoutId != null) window.clearTimeout(timeoutId);
-      signal?.removeEventListener("abort", handleAbort);
-    };
-    handleAbort = () => {
-      cleanup();
-      reject(createAbortError());
-    };
-    timeoutId = window.setTimeout(() => {
-      cleanup();
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", handleAbort, { once: true });
-  });
-}
-
 function isAssetReady(entry: { element: CompositionElement; instance: Element3DInstance }): boolean {
   const props = asRecord(entry.element.props);
 
@@ -405,34 +385,6 @@ function isAssetReady(entry: { element: CompositionElement; instance: Element3DI
   }
 
   return true;
-}
-
-async function warmupCapture(
-  instances: Array<{ element: CompositionElement; instance: Element3DInstance }>,
-  renderer: THREE.WebGLRenderer,
-  scene: THREE.Scene,
-  camera: THREE.Camera,
-  options: { maxWaitMs: number; warmupSeconds: number; stepMs: number },
-  signal?: AbortSignal,
-): Promise<void> {
-  const start = performance.now();
-  let simulated = 0;
-
-  while (true) {
-    throwIfAborted(signal);
-    const dt = Math.min(0.05, options.stepMs / 1000);
-    for (const entry of instances) entry.instance.tick?.(dt);
-    renderer.render(scene, camera);
-    throwIfAborted(signal);
-    simulated += dt;
-
-    const elapsed = performance.now() - start;
-    const assetsReady = instances.every((entry) => isAssetReady(entry));
-    const warmedUp = simulated >= options.warmupSeconds;
-
-    if ((assetsReady && warmedUp) || elapsed >= options.maxWaitMs) return;
-    await sleep(options.stepMs, signal);
-  }
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -574,7 +526,7 @@ function shouldCaptureElementInBaseSnapshot(element: CompositionElement, element
   }
 }
 
-function createInstances(
+async function createInstances(
   scene: THREE.Scene,
   camera: THREE.Camera,
   renderer: THREE.WebGLRenderer,
@@ -583,7 +535,7 @@ function createInstances(
   view: ViewSettings,
   compositionId: string,
   signal?: AbortSignal,
-): Array<{ element: CompositionElement; def: ElementType; instance: Element3DInstance }> {
+): Promise<Array<{ element: CompositionElement; def: ElementType; instance: Element3DInstance }>> {
   const instances: Array<{ element: CompositionElement; def: ElementType; instance: Element3DInstance }> = [];
 
   const areaElements = elements.filter((e) => (elementTypesById[e.type]?.layerGroup ?? "") === "areas");
@@ -591,7 +543,12 @@ function createInstances(
   for (let i = 0; i < areaElements.length; i += 1) areaOrderById.set(areaElements[i].id, i);
 
   try {
+    let deadline = performance.now() + 8;
     for (const element of elements) {
+      if (performance.now() >= deadline) {
+        await waitForRenderTask(0, signal);
+        deadline = performance.now() + 8;
+      }
       throwIfAborted(signal);
       const def = elementTypesById[element.type];
       if (!def?.create3D) continue;
@@ -677,19 +634,13 @@ async function captureBaseAndOverlays(args: {
   const camera = buildCamera(viewBounds, viewWidth, viewHeight);
   const defaultLights = addDefaultLights(scene);
 
-  const baseInstances = createInstances(scene, camera, renderer, baseElements, elementTypesById, view, compositionId, signal);
+  let baseInstances: Awaited<ReturnType<typeof createInstances>> = [];
   try {
+    baseInstances = await createInstances(scene, camera, renderer, baseElements, elementTypesById, view, compositionId, signal);
     markToposyncPerformance("render2d-warmup-start");
-    await warmupCapture(
-      baseInstances.map((entry) => ({ element: entry.element, instance: entry.instance })),
-      renderer,
-      scene,
-      camera,
-      { maxWaitMs: 6500, warmupSeconds: 0.25, stepMs: 60 },
-      signal,
-    );
-    throwIfAborted(signal);
-    renderer.render(scene, camera);
+    await renderSnapshot(renderer, scene, camera, baseInstances, {
+      maxWaitMs: 6500, warmupSeconds: 0.25, stepMs: 60, ready: () => baseInstances.every(isAssetReady),
+    }, signal);
     markToposyncPerformance("render2d-encode-start");
     const baseBlob = await canvasToPngBlob(renderer.domElement, "Failed to encode 2D base render", signal);
 
@@ -711,26 +662,15 @@ async function captureBaseAndOverlays(args: {
       const forced = target.element;
       const warmupSeconds = target.warmupSeconds ?? 0;
       // No extra lighting: we want the special-view element to drive the glow.
-      const overlayInstances = createInstances(scene, camera, renderer, [forced], elementTypesById, view, compositionId, signal);
+      const overlayInstances = await createInstances(scene, camera, renderer, [forced], elementTypesById, view, compositionId, signal);
       try {
         if (target.hideNonLightRenderables) {
           const forcedInstance = overlayInstances[0]?.instance ?? null;
           if (forcedInstance) hideNonLightRenderables(forcedInstance.object);
         }
-        await warmupCapture(
-          overlayInstances.map((entry) => ({ element: entry.element, instance: entry.instance })),
-          renderer,
-          scene,
-          camera,
-          {
-            maxWaitMs: 5000,
-            warmupSeconds,
-            stepMs: 50,
-          },
-          signal,
-        );
-        throwIfAborted(signal);
-        renderer.render(scene, camera);
+        await renderSnapshot(renderer, scene, camera, overlayInstances, {
+          maxWaitMs: 5000, warmupSeconds, stepMs: 50, ready: () => overlayInstances.every(isAssetReady),
+        }, signal);
         const blob = await canvasToPngBlob(renderer.domElement, "Failed to encode 2D overlay render", signal);
         overlays.push({ ...overlayManifest, blob });
       } finally {

@@ -13,7 +13,7 @@ from typing import Any
 from toposync.runtime.pipelines.execution import TransformOperatorRuntime
 from toposync.runtime.pipelines.packet_contract import resolve_media_ts
 from toposync.runtime.pipelines.runtime import Lifecycle, Packet
-from toposync.runtime.pipelines.spatial_history import SpatialHistory
+from toposync.runtime.pipelines.spatial_history import SpatialHistory, world_observation
 
 from ...pipelines.schemas import VisionGroupEventsConfig
 from ..contracts import normalize_bbox01
@@ -357,11 +357,12 @@ class VisionGroupEventsRuntime(TransformOperatorRuntime):
         bbox01 = _normalize_bbox(subject.get("bbox01"))
         if bbox01 is None:
             return None
-        world_anchor = (
-            _normalize_world_anchor(subject.get("world_anchor"))
-            or _normalize_world_anchor(packet.payload.get("world_anchor"))
-            or _normalize_world_anchor(packet.payload.get("world"))
-        )
+        # Numeric tracker anchors omit the floor. Retain it in mapping for
+        # both the group center and the member history.
+        world, mapping = world_observation(packet)
+        world_anchor = _normalize_world_anchor(world)
+        if mapping and mapping is not packet.payload.get("mapping"):
+            packet = replace(packet, payload={**packet.payload, "mapping": mapping})
         # A derived condition may close before its tracked subject disappears.
         lifecycle = (
             Lifecycle.CLOSE if packet.lifecycle == Lifecycle.CLOSE
@@ -479,9 +480,10 @@ class VisionGroupEventsRuntime(TransformOperatorRuntime):
         return bbox
 
     def _world_envelope(self, group: _GroupState) -> dict[str, Any] | None:
-        anchors = [item.world_anchor for item in self._active_members(group) if item.world_anchor]
-        anchors = [item for item in anchors if item]
-        if not anchors:
+        located = [item for item in self._active_members(group) if item.world_anchor]
+        anchors = [item.world_anchor for item in located]
+        floors = {_normalize_string((item.mapping or {}).get("composition_id")) for item in located}
+        if not anchors or len(floors) > 1:
             # A previous group position is history, not a new mapped sample.
             group.last_world_envelope = None
             return None
@@ -656,9 +658,16 @@ class VisionGroupEventsRuntime(TransformOperatorRuntime):
             mapped = sum(member.world_anchor is not None for member in members)
             reasons = sorted({str(item.get("reason") or "object_position_unavailable")
                               for item in mappings if item.get("status") == "unmapped"})
+            # Never assign a mixed center to the first member's floor.
+            common = next((item.mapping for item in members if item.world_anchor), mappings[0])
+            status = "mapped" if mapped == len(members) else "partial" if mapped else "unmapped"
+            if mapped and not world_envelope:
+                status = "unmapped"
+                common = {}
+                reasons.insert(0, "composition_mismatch")
             payload["mapping"] = {
-                **deepcopy(mappings[0]),
-                "status": "mapped" if mapped == len(members) else "partial" if mapped else "unmapped",
+                **deepcopy(common or {}),
+                "status": status,
                 "mapped_members": mapped, "member_count": len(members),
                 "reasons": reasons,
             }

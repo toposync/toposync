@@ -214,7 +214,7 @@
 .metricsPosition { min-width: 48px; text-align: center; }
 .metricsGalleryContent { height: clamp(300px, 48dvh, 660px); min-height: 0; }
 @media (max-height: 440px) {
-  .activityMetrics .metricsGalleryContent { height: clamp(140px, 100dvh - 136px, 300px); }
+  .activityMetrics .metricsGalleryContent { height: clamp(196px, 100dvh - 136px, 300px); }
 }
 .metricsHelp { margin-top: 12px; }
 .metricsEmpty { flex: 1; color: var(--muted); font-size: 14px; line-height: 1.5; }

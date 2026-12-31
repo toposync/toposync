@@ -1,35 +1,9 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { captureId, type Capture, type CaptureGroup, type CapturePage } from "../../util/captures";
 import { i18n } from "../../util/i18n";
+import { captureLayout, type Placement } from "./captureLayout";
 
 export type CapturePosition = { top: number; anchor?: { id: string; offset: number } };
-
-type Placement = { index: number; top: number; left: number; width: number; height: number };
-
-function layout(page: CapturePage, width: number, timeline: boolean) {
-  const gap = width < 660 ? 8 : 12;
-  const single = timeline || width < 272 || (page.total === 1 && width < 510);
-  const count = single ? 1 : Math.max(2, Math.floor((width + gap) / (width < 660 ? 162 : 224)));
-  const size = (width - gap * (count - 1)) / count;
-  const columns = Array.from({ length: count }, () => [] as Placement[]);
-  const heights = columns.map(() => 0);
-  const placements: Placement[] = [];
-  // Reserve space before fetching media. Stored markers don't require image dimensions.
-  const ratios = [0.7, 0.92, 0.63, 0.8, 0.67];
-  const length = timeline ? page.groups.length : page.markers.length;
-  for (let index = 0; index < length; ++index) {
-    const top = Math.min(...heights);
-    const column = heights.indexOf(top);
-    const height = timeline
-      ? page.groups[index].markers.length > 1 ? 162 : 120
-      : Math.round(size * (page.total === 1 ? 9 / 16 : ratios[index % ratios.length])) + 64;
-    const placement = { index, left: (size + gap) * column, width: size, top, height };
-    columns[column].push(placement);
-    placements.push(placement);
-    heights[column] += height + gap;
-  }
-  return { columns, placements, height: Math.max(0, Math.max(...heights) - gap) };
-}
 
 function visibleTiles(columns: Placement[][], viewportTop: number, viewportHeight: number, focused: number | null) {
   const tiles: Placement[] = [];
@@ -89,7 +63,7 @@ export function CaptureShelf({ page, timeline, preview, renderTile, position, or
     return () => observer.disconnect();
   }, []);
 
-  const { columns, height, placements } = useMemo(() => layout(page, size.width, timeline), [page, size.width, timeline]);
+  const { columns, height, placements } = useMemo(() => captureLayout(page, size.width, size.height, timeline), [page, size.width, size.height, timeline]);
   const visible = size.width > 0 ? visibleTiles(columns, top, size.height, requested ?? focused) : [];
   const firstVisible = (tiles: Placement[], y: number) => tiles.find(tile =>
     tile.top + tile.height >= y + 40 && tile.top < y + size.height);
@@ -103,7 +77,8 @@ export function CaptureShelf({ page, timeline, preview, renderTile, position, or
     const { anchor, top } = position.current;
     const tile = anchor && placements.find(item => idAt(item.index) === anchor.id);
     const element = viewport.current!;
-    element.scrollTop = tile && anchor ? tile.top + Math.min(tile.height - 40, anchor.offset) : top;
+    const target = tile && anchor ? tile.top + Math.max(40 - size.height, Math.min(tile.height - 40, anchor.offset)) : top;
+    if (Math.abs(element.scrollTop - target) >= 1) element.scrollTop = target;
     position.current = { anchor, top: element.scrollTop };
     setTop(element.scrollTop);
   }, [placements, position, size.height]);
@@ -121,6 +96,11 @@ export function CaptureShelf({ page, timeline, preview, renderTile, position, or
     const bounds = viewport.current.getBoundingClientRect();
     const card = tile.getBoundingClientRect();
     if (card.bottom <= bounds.top || card.top >= bounds.bottom) tile.scrollIntoView({ block: "nearest" });
+    // Closing the viewer can race a rotation's ResizeObserver. Track the actual
+    // selection immediately, before a new layout can restore the previous card.
+    const y = viewport.current.scrollTop;
+    position.current = { top: y, anchor: { id: idAt(requested), offset: y - placements[requested].top } };
+    setTop(y);
     tile.focus({ preventScroll: true });
     setRequested(null);
   }, [requested, placements, page.next_cursor, error]);
@@ -165,11 +145,11 @@ export function CaptureShelf({ page, timeline, preview, renderTile, position, or
     <div className={timeline ? "captureShelf isTimeline" : page.total === 1 ? "captureShelf isSingle" : "captureShelf"}
       ref={shelf} style={{ height }} role="list"
       aria-label={t(timeline ? "core.ui.captures.timeline" : "core.ui.captures.gallery")}>
-      {visible.map(({ index, ...placement }) => {
+      {visible.map(({ index, stacked, ...placement }) => {
         const group = timeline ? page.groups[index] : undefined;
         const marker = group ? group.markers[0] : page.markers[index];
         if (!marker) return null;
-        return <div key={group?.id ?? captureId(marker)} role="listitem" className="capturePosition"
+        return <div key={group?.id ?? captureId(marker)} role="listitem" className={stacked ? "capturePosition isStacked" : "capturePosition"}
           aria-posinset={index + 1} aria-setsize={timeline ? page.group_count : page.total}
           onFocus={() => setFocused(index)} onBlur={() => setFocused(null)}
           onKeyDown={event => navigate(event, index)}

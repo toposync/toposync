@@ -1,5 +1,5 @@
 const { test, expect } = require("@playwright/test");
-const { compositionFixture } = require("./fixtures/composition");
+const { compositionFixture, deferred } = require("./fixtures/composition");
 
 function element(id, type, props, x = 0) {
   return { id, type, name: id, position: { x, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, props };
@@ -92,12 +92,16 @@ test("overlapping lights remain separate screen layers while zooming and retryin
     }, index);
   });
   let sequence = 0;
+  const turnLightsOn = deferred();
   await page.route("**/api/home_assistant/local/stream?**", route => route.fulfill({ status: 204 }));
-  await page.route("**/api/home_assistant/local/states", route => route.fulfill({
-    json: Object.fromEntries(composition.elements.map(({ id }) => [id, {
-      entity_id: id, state: "on", toposync: { generation: 1, sequence: ++sequence, status: "current", valid_for_ms: 1500, age_ms: 0 },
-    }])),
-  }));
+  await page.route("**/api/home_assistant/local/states", async route => {
+    await turnLightsOn.promise;
+    return route.fulfill({
+      json: Object.fromEntries(composition.elements.map(({ id }) => [id, {
+        entity_id: id, state: "on", toposync: { generation: 1, sequence: ++sequence, status: "current", valid_for_ms: 1500, age_ms: 0 },
+      }])),
+    });
+  });
   let broken = true;
   let successfulRetries = 0;
   await page.route("**/files/test/missing.png", route => route.fulfill({ status: 404 }));
@@ -112,6 +116,12 @@ test("overlapping lights remain separate screen layers while zooming and retryin
     return route.fulfill({ json: { effects } });
   });
   await page.goto("/");
+  try {
+    await expect(page.locator(".mainVector2dSvg")).toBeVisible();
+    await expect(page.locator(".mainVector2dStatus, .mainVector2dEffects")).toHaveCount(0);
+  } finally {
+    turnLightsOn.resolve();
+  }
   const retry = page.locator(".mainVector2dStatus button");
   await expect(retry).toBeVisible();
   const svg = page.locator(".mainVector2dSvg");

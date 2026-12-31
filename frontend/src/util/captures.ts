@@ -2,6 +2,8 @@ import { requestJson, resolveToposyncUrl } from "@toposync/plugin-api";
 import { appendNotificationSelection, type NotificationSelection, type PipelineTelemetryImageMarker } from "./api";
 
 export type Capture = PipelineTelemetryImageMarker & {
+  image_width?: number | null;
+  image_height?: number | null;
   group_id?: string;
   camera_id?: string | null;
   camera_name?: string | null;

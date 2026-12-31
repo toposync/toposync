@@ -2,6 +2,7 @@ declare const require: any;
 
 import type { CompositionElement, ElementType } from "@toposync/plugin-api";
 
+import { renderSnapshot } from "./prepareCapture";
 import { InflightRenders } from "./inflight";
 import {
   buildMain2DSignatureElements,
@@ -234,4 +235,36 @@ test("manual zoom keeps its center and scale across rotation and a reloaded stag
   assert.ok(Math.abs(after.minZ + after.maxZ - before.minZ - before.maxZ) < 1e-8);
   assert.ok(Math.abs((before.maxX - before.minX) / stage.viewportWidth -
     (after.maxX - after.minX) / rotated.viewportWidth) < 1e-8);
+});
+
+test("snapshot ticks until assets are ready but only draws the final frame", async () => {
+  const scene = {} as Parameters<typeof renderSnapshot>[1];
+  const camera = {} as Parameters<typeof renderSnapshot>[2];
+  const steps: string[] = [];
+  const renderer = {
+    compileAsync: async () => { steps.push("compile"); return scene; },
+    render: () => { steps.push("render"); },
+  };
+  let elapsed = 0;
+  await renderSnapshot(renderer, scene, camera, [{ instance: { tick: seconds => {
+    steps.push("tick");
+    elapsed += seconds;
+  } } }], {
+    warmupSeconds: 0.002, stepMs: 1, maxWaitMs: 1000,
+    ready: () => elapsed >= 0.003,
+  });
+  assert.deepEqual(steps, ["compile", "tick", "tick", "tick", "render"]);
+});
+
+test("leaving a plan during shader preparation does not draw a stale frame", async () => {
+  const scene = {} as Parameters<typeof renderSnapshot>[1];
+  const camera = {} as Parameters<typeof renderSnapshot>[2];
+  const controller = new AbortController();
+  const renderer = {
+    compileAsync: async () => { controller.abort(); return scene; },
+    render: () => assert.fail("cancelled render"),
+  };
+  await assert.rejects(renderSnapshot(renderer, scene, camera, [], {
+    warmupSeconds: 0, stepMs: 50, maxWaitMs: 5000,
+  }, controller.signal), { name: "AbortError" });
 });

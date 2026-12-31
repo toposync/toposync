@@ -35,19 +35,43 @@ function SpatialMarkers3D({ listener, requestRender, tracked, focusables, overla
   const layer = React.useContext(SpatialContext);
   const enabled = Boolean(layer?.points.length);
   const [view, setView] = useState<{ matrix: THREE.Matrix4; width: number; height: number }>();
+  const [moving, setMoving] = useState(false);
   useEffect(() => {
     if (!enabled) return;
-    // Share the renderer frame. Animated models can redraw without moving the camera.
+    // Only commit a new layout when the camera settles. Keep thumbnails mounted
+    // during the gesture, but never leave a clickable label at a stale position.
     const current = new THREE.Matrix4();
-    let last: typeof view;
+    const previous = new THREE.Matrix4();
+    let timer: number | undefined;
+    let lastWidth = 0, lastHeight = 0;
+    function settle() {
+      timer = undefined;
+      setView({ matrix: previous.clone(), width: lastWidth, height: lastHeight });
+      setMoving(false);
+    }
     listener.current = (camera, width, height, boundsChanged) => {
       current.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-      if (!boundsChanged && last && width === last.width && height === last.height && current.equals(last.matrix)) return;
-      last = { matrix: current.clone(), width, height };
-      setView(last);
+      const resized = width !== lastWidth || height !== lastHeight;
+      // Ignore floating-point drift in frames requested by animated elements.
+      const moved = current.elements.some((value, i) => Math.abs(value - previous.elements[i]) > 1e-8);
+      if (!resized && !moved && !boundsChanged) return;
+      previous.copy(current);
+      lastWidth = width;
+      lastHeight = height;
+      if (timer === undefined && (resized || !moved)) {
+        settle();
+        return;
+      }
+      if (!moved && !resized) return;
+      if (timer === undefined) setMoving(true);
+      else window.clearTimeout(timer);
+      timer = window.setTimeout(settle, 140);
     };
     requestRender.current?.();
-    return () => { listener.current = null; };
+    return () => {
+      listener.current = null;
+      window.clearTimeout(timer);
+    };
   }, [enabled, listener, requestRender]);
   if (!enabled || !view) return null;
   const { width, height, matrix } = view;
@@ -82,7 +106,7 @@ function SpatialMarkers3D({ listener, requestRender, tracked, focusables, overla
       });
     }
   }
-  return <SpatialMarkers width={width} height={height} controls={controls} obstacles={obstacles} project={project} />;
+  return <SpatialMarkers moving={moving} width={width} height={height} controls={controls} obstacles={obstacles} project={project} />;
 }
 
 type Props = {
@@ -591,7 +615,8 @@ export function Viewport3D({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
+    // A long inertia tail would also delay the return of the capture controls.
+    controls.dampingFactor = 0.2;
     controls.rotateSpeed = 0.7;
     controls.zoomSpeed = 0.9;
     controls.panSpeed = 0.8;
@@ -897,6 +922,12 @@ export function Viewport3D({
       e.preventDefault();
     }
 
+    // The thumbnail layer sits beside the canvas and would otherwise swallow wheel zoom.
+    function zoomThroughMarker(event: WheelEvent) {
+      if (!(event.target instanceof Element) || !event.target.closest(".spatialCaptureMarker")) return;
+      if (!renderer.domElement.dispatchEvent(new WheelEvent("wheel", event))) event.preventDefault();
+    }
+    containerEl.addEventListener("wheel", zoomThroughMarker, { passive: false });
     renderer.domElement.addEventListener("pointerdown", handlePointerDown);
     renderer.domElement.addEventListener("pointermove", handlePointerMove);
     renderer.domElement.addEventListener("pointerup", handlePointerUp);
@@ -918,6 +949,7 @@ export function Viewport3D({
         focusHelperRef.current = null;
       }
 
+      containerEl.removeEventListener("wheel", zoomThroughMarker);
       renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
       renderer.domElement.removeEventListener("pointermove", handlePointerMove);
       renderer.domElement.removeEventListener("pointerup", handlePointerUp);

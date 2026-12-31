@@ -14,7 +14,7 @@ const response = (start, size, total) => ({
   group_count: 1, total, partial: false, earliest_ts: 1010, next_cursor: start + size < total ? String(start + size) : null,
 });
 
-async function prepare(page, query) {
+async function prepare(page, query, dimensions) {
   await page.route("**/api/pipelines/telemetry/all/captures?*", route => {
     const url = new URL(route.request().url());
     expect(url.pathname).toBe(prefix + "/api/pipelines/telemetry/all/captures");
@@ -28,6 +28,10 @@ async function prepare(page, query) {
   await page.route("**/files/**", route => {
     const path = new URL(route.request().url()).pathname;
     expect(path).toContain(prefix + "/files/eventos/foto%20%23");
+    if (dimensions) {
+      const [width, height] = dimensions[Number(path.match(/%23(\d+)\.jpg$/)[1]) % dimensions.length];
+      return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width || 80}" height="${height || 100}"/>` });
+    }
     if (path.endsWith("%231.jpg")) return route.fulfill({ status: 404 });
     return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 220"><rect width="360" height="220" fill="#32566d"/><path d="M10 200V110L180 10L350 110V200" fill="#559996"/><path d="M150 200V105H210V200" fill="#233147"/></svg>' });
   });
@@ -646,4 +650,68 @@ test("refresh keeps the visible photo after an insert and revocation clears a re
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(page.getByRole("alert")).toContainText("Você não tem acesso");
   await expect(page.locator(".captureTile")).toHaveCount(0);
+});
+
+test("panoramas and portraits keep the full frame and controls stay off photos across layouts", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 820 });
+  const sizes = [[1182, 236], [90, 440], [84, 252], [0, 0], [320, 240]];
+  await prepare(page, (route, params) => {
+    const data = response(0, 60, 60);
+    data.matched_notifications = params.has("match_notifications");
+    data.markers.forEach((item, i) => {
+      [item.image_width, item.image_height] = sizes[i % sizes.length];
+      // Use a long code to exercise the caption in a narrow tile.
+      item.event_code = "group-1234567890";
+    });
+    if (params.get("mode") === "groups") {
+      data.groups = data.markers.map((item, index) => ({
+        id: sequenceId + index, count: 4, markers: [item, ...data.markers.slice(3, 6)],
+      }));
+      data.markers = [];
+      data.group_count = data.groups.length;
+    }
+    return route.fulfill({ json: data });
+  }, sizes);
+  const shelf = page.locator(".captureShelf");
+  const first = shelf.locator(".captureFrame").first();
+  const third = shelf.locator(".captureFrame").nth(2);
+  await expect(first).toBeVisible();
+  expect((await first.boundingBox()).width).toBeGreaterThan(1.9 * (await third.boundingBox()).width);
+  expect((await third.boundingBox()).height).toBeGreaterThan((await third.boundingBox()).width);
+  const checkFrames = async () => {
+    await expect.poll(() => shelf.locator("img").evaluateAll(images =>
+      images.length > 0 && images.every(image => image.naturalWidth > 0))).toBe(true);
+    await expect(shelf.locator("img").first()).toHaveCSS("object-fit", "contain");
+    const problems = await shelf.locator(".capturePosition").evaluateAll(cards => cards.flatMap(card => {
+      const failures = [];
+      const box = card.getBoundingClientRect();
+      for (const image of card.querySelectorAll("img")) {
+        const frame = image.getBoundingClientRect();
+        if (!frame.height || !frame.width || getComputedStyle(image).objectFit !== "contain" ||
+            frame.left < box.left - 1 || frame.right > box.right + 1 || frame.top < box.top - 1 || frame.bottom > box.bottom + 1) {
+          failures.push("frame outside tile");
+        }
+        for (const label of card.querySelectorAll(".captureNotice, .captureEventBadge, time")) {
+          const rect = label.getBoundingClientRect();
+          if (rect.left < frame.right && rect.right > frame.left && rect.top < frame.bottom && rect.bottom > frame.top)
+            failures.push("covered by " + label.className);
+        }
+      }
+      return failures;
+    }));
+    expect(problems).toEqual([]);
+  };
+  await checkFrames();
+  for (const mode of ["Timeline", "Metric bin"]) {
+    await page.getByText(mode, { exact: true }).click();
+    await expect(shelf.locator(mode === "Timeline" ? ".isStacked" : ".captureCaption").first()).toBeVisible();
+    await checkFrames();
+    await page.setViewportSize({ width: 320, height: 600 });
+    await expect.poll(() => shelf.evaluate(el => {
+      const photo = el.querySelector(".captureFrame").getBoundingClientRect();
+      const bounds = el.getBoundingClientRect();
+      return bounds.width <= 320 && photo.left >= bounds.left && photo.right <= bounds.right;
+    })).toBe(true);
+    await checkFrames();
+  }
 });

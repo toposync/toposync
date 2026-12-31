@@ -10,7 +10,7 @@ import pytest
 from test_camera_panorama_runtime import _job, _packet
 from toposync.runtime.notifications.store import NotificationStore
 from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies
-from toposync.runtime.pipelines.operators_sinks import NotifyRuntime
+from toposync.runtime.pipelines.operators_sinks import NotifyRuntime, _resolve_packet_world_point
 from toposync.runtime.pipelines.runtime import Lifecycle
 from toposync.runtime.services import ServiceRegistry
 from toposync_ext_cameras.pipelines.postprocess import CameraMappingRuntime
@@ -219,10 +219,99 @@ def test_partial_frame_preserves_object_failure_without_borrowing_other_position
         result = None
         for event in events:
             result = (await group.process_packet(event, None))[0]
+        assert _resolve_packet_world_point(result) is None
         assert result.payload["mapping"]["status"] == "partial"
         assert result.payload["mapping"]["mapped_members"] == 1
         assert result.payload["mapping"]["member_count"] == 2
         assert result.payload["subject"]["members"][1]["mapping"]["reason"] == "source_point_unavailable"
         assert result.payload["world_envelope"]["center"] == {"x": 3.0, "z": 2.0}
+
+    asyncio.run(scenario())
+
+
+def test_group_capture_does_not_mix_floors_or_borrow_the_trigger():
+    from test_vision_group_events import _event_packet
+
+    async def scenario():
+        group = VisionGroupEventsRuntime({"mode": "session", "update_interval_seconds": 0})
+        for index, floor in enumerate(("yard", "yard", "upstairs"), start=1):
+            event = _event_packet(index, str(index), world={"x": index, "z": 1})
+            event.payload["world"]["composition_id"] = floor
+            [packet] = await group.process_packet(event, None)
+            point = _resolve_packet_world_point(packet)
+            if index < 3:
+                assert point["x"] == (1 + index) / 2
+                assert point["composition_id"] == floor
+            else:
+                assert point is None
+                assert packet.payload["mapping"]["status"] == "unmapped"
+                assert packet.payload["mapping"]["mapped_members"] == 3
+                assert packet.payload["mapping"]["reason"] == "composition_mismatch"
+                assert "world_envelope" not in packet.payload
+            tracks = packet.payload["spatial_history"]["trails"]
+            assert tracks[-1]["points"][-1]["composition_id"] == floor
+
+    asyncio.run(scenario())
+
+
+def test_unmapped_or_conflicting_subject_cannot_supply_a_capture_position():
+    from test_vision_group_events import _event_packet
+    from toposync.runtime.pipelines.spatial_history import SpatialHistory
+
+    point = {"x": 1, "z": 2, "composition_id": "floor"}
+    for other in (
+        {"mapping": {"status": "unmapped", "composition_id": "floor"}},
+        {"mapping": {"status": "mapped", "composition_id": "other"}},
+        {"world_anchor": {**point, "x": 2}},
+        {"world": {**point, "z": False}},
+    ):
+        packet = _event_packet(1, "one", world=point)
+        packet.payload.update(other)
+        assert _resolve_packet_world_point(packet) is None
+        history = SpatialHistory()
+        history.observe(packet)
+        assert history.snapshot()["trails"][0]["points"] == []
+
+
+def test_store_images_does_not_relocate_an_old_reference_or_different_frame(tmp_path):
+    from unittest.mock import Mock
+
+    import numpy as np
+    from toposync.runtime.pipelines.operators_sinks import StoreImagesRuntime
+    from toposync.runtime.pipelines.runtime import Artifact, Packet
+    from toposync.runtime.pipelines.storage import PipelineStorageManager
+
+    async def scenario():
+        files = tmp_path / "files"
+        manager = PipelineStorageManager(data_dir=tmp_path, files_dir=files)
+        store = StoreImagesRuntime({}, PipelineRuntimeDependencies(files_dir=files, pipeline_storage_manager=manager))
+
+        async def run_blocking(function, *args, concurrency_key=None, **kwargs):
+            return function(*args, **kwargs)
+
+        context = SimpleNamespace(pipeline_name="test", node_id="store", run_blocking=run_blocking,
+                                  record_telemetry_image_marker=Mock())
+        packet = Packet.create(
+            stream_id="test", lifecycle=Lifecycle.UPDATE,
+            payload={"camera_id": "camera", "frame_ts": 100, "capture_evidence": {"sequence": 2},
+                     "world": {"x": 3, "z": 4, "composition_id": "yard"}},
+        )
+        try:
+            pixels = np.zeros((10, 10, 3), dtype=np.uint8)
+            mixed = replace(packet, payload={**packet.payload, "subject": {
+                "type": "group_event", "members": [{"frame_ts": 99}, {"frame_ts": 100}],
+                "world_envelope": {"center": packet.payload["world"]},
+            }})
+            for observation, image in (
+                (packet, Artifact("main", reference="evidence/old.jpg")),
+                (packet, Artifact("main", data=pixels,
+                                  metadata={"image_geometry": {"capture_evidence": {"sequence": 1}}})),
+                (mixed, Artifact("main", data=pixels)),
+            ):
+                [saved] = await store.process_packet(observation.with_artifact(image), context)
+                assert saved.payload["stored_images"]["main"][0]["world"] is None
+                assert context.record_telemetry_image_marker.call_args.kwargs["world"] is None
+        finally:
+            manager.close()
 
     asyncio.run(scenario())

@@ -8,6 +8,7 @@ import hashlib
 import heapq
 import json
 import math
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -34,32 +35,48 @@ def _object(value: Any) -> dict:
 
 
 def _evidence_paths(payload: dict, image_path: str | None):
-    if image_path:
-        yield image_path, {}
     for items in _object(payload.get("stored_images")).values():
         if isinstance(items, list):
             for image in items:
                 if isinstance(image, dict) and isinstance(image.get("rel_path"), str):
+                    if image["rel_path"] == image_path:
+                        image_path = None
                     yield image["rel_path"], image
+    if image_path:
+        yield image_path, {}
 
 
 def _trail_positions(payload: dict) -> dict[int, dict | None]:
-    """Use the same millisecond truncation as stored_images, only for unambiguous samples."""
+    """Index exact frame times once per notice, never interpolate or borrow another track."""
     positions: dict[int, dict | None] = {}
-    trail = payload.get("trail")
-    if (
-        not isinstance(trail, list)
-        or _object(payload.get("event")).get("duration_status") == "clock_changed"
-    ):
+    if _object(payload.get("event")).get("duration_status") == "clock_changed":
         return positions
-    for sample in trail:
-        timestamp = _object(sample).get("ts")
-        if type(timestamp) not in (int, float) or not 0 <= timestamp < 1e12:
-            continue
-        key = int(timestamp * 1000)
-        point = capture_world(sample)
-        if positions.setdefault(key, point) != point:
-            positions[key] = None
+
+    def add(points):
+        if not isinstance(points, list):
+            return
+        for sample in points:
+            timestamp = _object(sample).get("ts")
+            if type(timestamp) not in (int, float) or not 0 <= timestamp < 1e12:
+                continue
+            key = int(timestamp * 1000)
+            point = capture_world(sample)
+            if positions.setdefault(key, point) != point:
+                positions[key] = None
+
+    add(payload.get("trail"))
+    # Cadence reducers retain observations that are absent from the simplified
+    # trail. A group's member paths are not positions of the group itself.
+    history = _object(payload.get("spatial_history"))
+    trails = history.get("trails")
+    subject = _object(payload.get("subject")) or _object(_object(payload.get("data")).get("subject"))
+    identity = _text(payload.get("subject_id")) or _text(subject.get("id"))
+    if identity and _text(subject.get("id")) in ("", identity) and (
+        history.get("version") == 1 and isinstance(trails, list)
+    ):
+        for trail in trails:
+            if _object(trail).get("subject_id") == identity:
+                add(trail.get("points"))
     return positions
 
 
@@ -75,7 +92,7 @@ def _notification_links(identifier: str, payload: dict, image_path: str | None):
     known_source = (
         single and notice_camera and (not scoped_camera or scoped_camera == notice_camera)
     )
-    trail = _trail_positions(payload) if known_source else {}
+    trail = None
     for path, image in _evidence_paths(payload, image_path):
         camera = _text(image.get("camera_id"))
         name = _text(image.get("camera_name"))
@@ -89,9 +106,11 @@ def _notification_links(identifier: str, payload: dict, image_path: str | None):
             "world": capture_world(image.get("world"), _text(image.get("composition_id"))),
         }
         # A subject anchor describes the latest packet, never all photos of a moving subject.
-        if trail and camera == notice_camera and not link["world"]:
+        if known_source and camera == notice_camera and "world" not in image:
+            if trail is None:
+                trail = _trail_positions(payload)
             stored = image.get("stored_ts_ms")
-            if stored is None:
+            if stored is None and trail:
                 # Legacy cover paths have only the marker time. For ordinary attachments
                 # cache one matched point instead of retaining the entire trajectory.
                 link["trail"] = trail
@@ -273,6 +292,29 @@ def _event_key(path: str, pipeline: str, marker: Marker, link: Link) -> GroupKey
     return ("i", path)
 
 
+_LEGACY_CAMERA_EVENT = re.compile(r"(grp|evt):camera:([A-Za-z0-9_-]{1,40}):[^:]+:[^:]+:[^:]+")
+
+
+def _legacy_camera(marker: Marker) -> str | None:
+    # Older store_images markers kept the camera in both the event identity
+    # and the original filename. Never guess from just one or a flow's current graph.
+    event = _LEGACY_CAMERA_EVENT.fullmatch(_text(marker.get("event_id")))
+    if not event or event[2] == "no_camera":
+        return None
+    camera = event[2]
+    fields = marker["rel_path"].rpartition("/")[2].split("__", 5)
+    subject = "group_event" if event[1] == "grp" else "event"
+    if (
+        len(fields) == 6
+        and fields[1] == camera
+        and fields[4] == subject
+        and 0 < marker["ts"] < 1e12
+        and fields[0] == str(int(marker["ts"] * 1000))
+    ):
+        return camera
+    return None
+
+
 def _camera_key(camera: str | None, inferred: bool) -> GroupKey:
     return ("c", camera, inferred)
 
@@ -331,6 +373,12 @@ def capture_page(
         or matching_notice_ids is not None
         or not unrestricted
     )
+
+    def recorded_camera(marker: Marker, link: Link) -> str | None:
+        if not unrestricted:
+            return link.get("camera_id")
+        return marker.get("camera_id") or link.get("camera_id") or _legacy_camera(marker)
+
     if store and (links or not requires_notice):
         for pipeline, markers, ordered, saturated in store.capture_sources(query.pipeline_names):
             cancel()
@@ -357,9 +405,7 @@ def capture_page(
                 if item["metric_id"] != METRIC_STORE_IMAGE or not start <= ts < end:
                     continue
                 if query.camera_ids:
-                    camera = (item.get("camera_id") if unrestricted else None) or links.get(
-                        path, {}
-                    ).get("camera_id")
+                    camera = recorded_camera(item, links.get(path, {}))
                     if (camera or inferred_cameras.get(pipeline)) not in query.camera_ids:
                         continue
                 # Restricted viewers cannot observe saturation of another camera.
@@ -376,7 +422,7 @@ def capture_page(
     def position(path: str):
         _, pipeline, marker = rows[path]
         link = links.get(path, {})
-        camera = (marker.get("camera_id") if unrestricted else None) or link.get("camera_id")
+        camera = recorded_camera(marker, link)
         point = marker.get("world") if unrestricted else None
         if not point and camera == link.get("camera_id"):
             point = link.get("world")

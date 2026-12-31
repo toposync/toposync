@@ -78,7 +78,7 @@ async function scene(page, renderMode, { locations, denied, focus, direct, seque
   if (otherFloor) other.meta = { georeference: reference };
   const origin = { x: 0, z: 0, composition_id: composition.id };
   const focused = otherFloor ? { ...origin, composition_id: other.id } : origin;
-  const first = capture("first", { world: origin, notification_id: "latest" });
+  const first = capture("first", { camera_id: "source", world: origin, notification_id: "latest" });
   const second = capture("second", { world: origin });
   const groups = direct ? [first] : locations ? Array.from({ length: locations }, (_, index) => capture(String(index), { world: origin }))
     : [first, second, capture("elsewhere", { world: { ...origin, composition_id: other.id } }), capture("unplaced")];
@@ -132,7 +132,7 @@ async function scene(page, renderMode, { locations, denied, focus, direct, seque
   } }));
   await page.route("**/files/test/*.jpg*", route => {
     files.push(new URL(route.request().url()).pathname);
-    return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="72" height="44"><rect width="72" height="44" fill="teal"/></svg>' });
+    return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="72" height="204"><rect width="72" height="204" fill="teal"/></svg>' });
   });
   await page.route("**/api/pipelines/telemetry/all/captures?**", async route => {
     const query = new URL(route.request().url()).searchParams;
@@ -167,6 +167,13 @@ for (const mode of ["vector2d", "2d", "3d", "geographic"]) {
     await expect(marker).toHaveCount(1);
     await expect(marker).toHaveAccessibleName("Detection position · 2 captures · 2 locations");
     await expect(marker.locator("img")).toHaveJSProperty("naturalWidth", 72);
+    const thumbnail = marker.locator(".spatialMiniature img");
+    await expect(thumbnail).toHaveCSS("object-fit", "contain");
+    expect(await thumbnail.evaluate(image => {
+      const bounds = image.closest(".spatialThumbnail").getBoundingClientRect();
+      const rect = image.getBoundingClientRect();
+      return rect.top >= bounds.top && rect.bottom <= bounds.bottom && rect.width <= bounds.width;
+    })).toBe(true);
     expect(files).toHaveLength(1);
     expect(await marker.evaluate(button => getComputedStyle(button).borderTopColor)).not.toBe("rgb(255, 255, 255)");
     if (mode === "geographic") {
@@ -179,6 +186,9 @@ for (const mode of ["vector2d", "2d", "3d", "geographic"]) {
     }
     if (mode === "2d") {
       await marker.hover();
+      const preview = marker.locator(".spatialPreview");
+      await expect(preview).toBeInViewport({ ratio: 1 });
+      await expect(preview.locator("img")).toHaveCSS("object-fit", "contain");
       await expect.poll(() => new Set(files).size).toBe(2);
     }
     await marker.click();
@@ -201,6 +211,41 @@ for (const mode of ["vector2d", "2d", "3d", "geographic"]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("3D keeps the same thumbnail mounted while zooming over it and only lays it out after the gesture", async ({ page }) => {
+  const { errors, requests } = await scene(page, "3d");
+  const layer = page.locator(".viewportRoot > .spatialCaptures");
+  const marker = layer.locator(".spatialCaptureMarker");
+  await expect(marker.locator("img")).toHaveJSProperty("naturalWidth", 72);
+  const image = await marker.locator("img").elementHandle();
+  const changes = await marker.evaluate(async button => {
+    const layer = button.closest(".spatialCaptures");
+    const rect = button.getBoundingClientRect();
+    const visibility = [];
+    const observer = new MutationObserver(() => visibility.push(getComputedStyle(layer).visibility));
+    observer.observe(layer, { attributes: true, attributeFilter: ["style"] });
+    try {
+      const forwarded = [];
+      for (let i = 0; i < 10; i++) {
+        const target = i === 0 ? button : layer.parentElement.querySelector("canvas");
+        forwarded.push(!target.dispatchEvent(new WheelEvent("wheel", {
+          bubbles: true, cancelable: true, deltaY: -32,
+          clientX: rect.left + 15, clientY: rect.top + 15,
+        })));
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+      return { forwarded, visibility };
+    } finally { observer.disconnect(); }
+  });
+  expect(changes.forwarded.every(Boolean)).toBe(true);
+  expect(changes.visibility).toEqual(["hidden"]);
+  await expect(marker).toBeVisible();
+  expect(await image.evaluate(node => node.isConnected)).toBe(true);
+  await marker.click();
+  await expect(page.locator(".spatialDetail .captureBrowser")).toBeVisible();
+  expect(requests.filter(query => query.get("mode") === "spatial")).toHaveLength(1);
+  expect(errors).toEqual([]);
+});
 
 test("dense camera placements retain confirmed and inferred totals without covering controls", () => {
   const controls = Array.from({ length: 21 }, (_, index) => ({

@@ -192,7 +192,8 @@ export function SpatialActivityProvider({ enabled, activeNotificationId, activeN
                 : <><Icon name="bell" />{t("core.ui.captures.open")}</>}
             </button>
           </> : notificationId && page.partial ? null : <p>{t(notificationId ? "spatial.emptyFocused" : effectiveFilter ? "spatial.filteredEmpty" : "spatial.empty")}</p> : <>
-            <p className="muted">{t("spatial.info")}</p>
+            <p className="muted">{t(!page.next_cursor && page.groups.every(group => !group.markers[0]?.world) &&
+              resolved.sections.camera.length ? "spatial.cameraOnly" : "spatial.info")}</p>
             <div className="spatialSections">
               {(Object.keys(resolved.sections) as Section[]).map(section => {
                 const groups = resolved.sections[section];

@@ -19,6 +19,56 @@ def _record(value):
     return value if isinstance(value, dict) else {}
 
 
+def world_observation(packet: Packet) -> tuple[dict, dict]:
+    """Return a consistent subject position and its mapping, without inferring a floor."""
+    payload = packet.payload
+    subject = _record(payload.get("subject"))
+    subject_mapping = _record(subject.get("mapping"))
+    mapping = _record(payload.get("mapping")) or subject_mapping
+    for source in (mapping, subject_mapping):
+        if source.get("status") in ("unmapped", "partial"):
+            return {}, source
+
+    # A group packet may retain its triggering member's position. Only the
+    # envelope (or an explicit group anchor) represents the group as a whole.
+    envelope = _record(subject.get("world_envelope")) or _record(payload.get("world_envelope"))
+    center = _record(envelope.get("center"))
+    if subject.get("type") == "group_event" and center:
+        anchors = [center]
+    else:
+        anchors = [point for point in (
+            _record(subject.get("world_anchor")), _record(payload.get("world")),
+            _record(payload.get("world_anchor")),
+        ) if point]
+        if anchors:
+            envelope = {}
+        elif center:
+            anchors = [center]
+    if not anchors:
+        return {}, mapping
+    world = anchors[0]
+    for anchor in anchors:
+        for axis in ("x", "z"):
+            value = anchor.get(axis)
+            if type(value) not in (int, float) or not -1e10 < value < 1e10:
+                return {}, mapping
+            if value != world[axis]:
+                return {}, {"status": "unmapped", "reason": "mapping_anchor_mismatch"}
+
+    composition = None
+    for source in (mapping, subject_mapping, envelope, *anchors):
+        value = source.get("composition_id") or source.get("compositionId")
+        if value is not None:
+            if not isinstance(value, str) or not 0 < len(value.strip()) <= 512:
+                return {}, mapping
+            if composition and composition != value.strip():
+                return {}, {"status": "unmapped", "reason": "composition_mismatch"}
+            composition = value.strip()
+    if composition and composition != mapping.get("composition_id"):
+        mapping = {**mapping, "composition_id": composition}
+    return world, mapping
+
+
 @dataclass
 class _Trail:
     points: list[dict] = field(default_factory=list)
@@ -142,14 +192,11 @@ class SpatialHistory:
         if packet.lifecycle == Lifecycle.CLOSE:
             return
         trail = self._trail(identity)
-        mapping = _record(packet.payload.get("mapping"))
-        world = (
-            world
-            or subject.get("world_anchor")
-            or packet.payload.get("world")
-            or packet.payload.get("world_anchor")
-        )
-        world = world if isinstance(world, dict) else {}
+        if world is None:
+            world, mapping = world_observation(packet)
+        else:
+            world = _record(world)
+            mapping = _record(packet.payload.get("mapping"))
         composition = world.get("composition_id") or mapping.get("composition_id")
         x, z = _number(world.get("x")), _number(world.get("z"))
         timestamp = _number(resolve_media_ts(packet))

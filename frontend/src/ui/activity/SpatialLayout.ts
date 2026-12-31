@@ -129,7 +129,9 @@ export function spatialLabels(points: SpatialSource[], project: SpatialProject, 
     }
   }
   const result: SpatialLabel[] = [];
-  const taken = [...avoid];
+  // Each label tries several columns. Keep one ordered list instead of filtering
+  // and sorting the same controls and trail segments again for each attempt.
+  const taken = [...avoid].sort((a, b) => a.top - b.top);
   const deferred: Cluster[] = [];
   let previews = width < 600 ? 1 : 4;
   const max = Math.min(40, Math.ceil(width * height / 11500));
@@ -144,7 +146,8 @@ export function spatialLabels(points: SpatialSource[], project: SpatialProject, 
         const position = nearestFreePosition(group, size, width, height, taken);
         if (!position) continue;
         const { left, top } = position;
-        taken.push({ left, top, right: left + size, bottom: top + 44 });
+        const index = taken.findIndex(rect => rect.top > top);
+        taken.splice(index < 0 ? taken.length : index, 0, { left, top, right: left + size, bottom: top + 44 });
         label = { ...group, left, top, width: size, preview };
         if (preview) previews--;
         break;
@@ -190,11 +193,7 @@ function nearestFreePosition(group: Cluster, width: number, viewportWidth: numbe
 }
 
 function nearestFreeTop(group: Cluster, left: number, width: number, height: number, taken: Obstacle[], gap: number) {
-  const blocked = taken.filter(rect => rect.right + 4 > left && rect.left < left + width + 4);
-  if (group.x + gap > left && group.x - gap < left + width) {
-    blocked.push({ left, right: left + width, top: group.y - gap + 4, bottom: group.y + gap - 4 });
-  }
-  blocked.sort((a, b) => a.top - b.top);
+  let protectPin = group.x + gap > left && group.x - gap < left + width;
   let start = 4;
   let best = 175;
   let top: number | undefined;
@@ -204,10 +203,19 @@ function nearestFreeTop(group: Cluster, left: number, width: number, height: num
     const distance = Math.abs(candidate + 22 - group.y);
     if (distance < best) { top = candidate; best = distance; }
   }
-  for (const rect of blocked) {
+  function skipPin() {
+    consider(Math.min(height - 4, group.y - gap));
+    start = Math.max(start, group.y + gap);
+    protectPin = false;
+  }
+  for (const rect of taken) {
+    if (rect.right + 4 <= left || rect.left >= left + width + 4) continue;
+    if (protectPin && group.y - gap + 4 < rect.top) skipPin();
     consider(Math.min(height, rect.top) - 4);
     start = Math.max(start, rect.bottom + 4);
+    if (start + 44 > height - 4 || start + 22 >= group.y + best) return top;
   }
+  if (protectPin) skipPin();
   consider(height - 4);
   return top;
 }

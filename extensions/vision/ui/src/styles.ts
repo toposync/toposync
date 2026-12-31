@@ -23,7 +23,7 @@ export const styles = `
 .identityGallery .identityGroupDetails > p {margin-bottom:12px}
 .identityGallery .identityGroupDetails label {min-height:44px}
 .identityGallery .identityTile.isSelected {border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
-.identityGallery .identityPhoto {width:100%;height:112px;object-fit:cover;border-radius:6px;background:var(--bg)}
+.identityGallery .identityPhoto {width:100%;height:112px;object-fit:contain;border-radius:6px;background:var(--bg)}
 .identityGallery .identityPortrait {width:72px;height:72px;border-radius:12px;object-fit:contain;background:var(--bg)}
 .identityGallery button.identityTile > .identityPhoto {object-fit:contain}
 .identityGallery .identityPhotoButton {padding:0;border:0;background:transparent;color:inherit;cursor:zoom-in;border-radius:8px;min-width:0;text-align:left}
@@ -60,7 +60,6 @@ export const styles = `
 .identityAlbumSearch{width:100%;flex-wrap:wrap}
 .identityAlbumCover::before{content:"";position:absolute;inset:0;background:linear-gradient(145deg,var(--panel),var(--bg))}
 .identityGallery .identityAlbumCover img.identityPhoto{background:transparent}
-.identityGallery .identityAlbumCover img[data-framing=close]{object-fit:cover}
 .identityGallery .identityProfileHeader{display:grid;grid-template-columns:auto 1fr;gap:5px 16px;align-content:center}
 .identityProfileHeader>button{grid-column:1/-1;justify-self:start;margin-bottom:8px}
 .identityGallery .identityProfileHeader>.identityPortrait{grid-column:1;grid-row:2/4;width:88px;height:104px;background:var(--panel)}

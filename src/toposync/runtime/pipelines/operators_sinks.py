@@ -39,7 +39,7 @@ from .packet_contract import (
     resolve_source_id,
 )
 from .runtime import Artifact, Lifecycle, Packet
-from .spatial_history import SpatialHistory
+from .spatial_history import SpatialHistory, world_observation
 from .storage import (
     PipelineStorageLayerLimit,
     PipelineStorageLimits,
@@ -48,7 +48,7 @@ from .storage import (
     build_storage_layer_key,
     normalize_layer_label,
 )
-from .telemetry import METRIC_STORE_IMAGE
+from .telemetry import METRIC_STORE_IMAGE, capture_world
 from .image_evidence import stored_image_evidence
 
 
@@ -216,77 +216,38 @@ def _resolve_payload_category(packet: Packet) -> str:
     return str(packet.metadata.get("subject_category") or "").strip()
 
 
-def _normalize_world_point(raw: Any) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    x = _as_finite_float(raw.get("x"))
-    z = _as_finite_float(raw.get("z"))
-    if x is None or z is None:
-        return None
-    point: dict[str, Any] = {"x": float(x), "z": float(z)}
-    composition_id = str(raw.get("composition_id") or raw.get("compositionId") or "").strip()
-    if composition_id:
-        point["composition_id"] = composition_id
-    area_label = raw.get("area_label")
-    if area_label is not None:
-        point["area_label"] = area_label
-    return point
-
-
-def _normalize_world_envelope_center(raw: Any) -> dict[str, Any] | None:
-    envelope = raw if isinstance(raw, dict) else {}
-    center = envelope.get("center") if isinstance(envelope, dict) else None
-    return _normalize_world_point(center)
-
-
-def _mapping_composition_id(packet: Packet) -> str | None:
-    mapping = packet.payload.get("mapping")
-    if not isinstance(mapping, dict):
-        return None
-    composition_id = str(
-        mapping.get("composition_id") or mapping.get("compositionId") or ""
-    ).strip()
-    return composition_id or None
-
-
 def _resolve_packet_world_point(packet: Packet) -> dict[str, Any] | None:
-    payload = packet.payload
+    world, mapping = world_observation(packet)
+    if not world:
+        return None
+    return {
+        "x": world["x"],
+        "z": world["z"],
+        "composition_id": mapping.get("composition_id"),
+        "area_label": world.get("area_label", packet.payload.get("area_label")),
+    }
+
+
+def _capture_matches_frame(packet: Packet, artifact: Artifact, frame_ts: float) -> bool:
+    # A reused reference may predate this packet. A group center can also
+    # include a member that hasn't been observed again in this frame.
+    if artifact.data is None:
+        return False
+    geometry = artifact.metadata.get("image_geometry")
+    evidence = packet.payload.get("capture_evidence")
+    if isinstance(geometry, dict) and geometry.get("capture_evidence", evidence) != evidence:
+        return False
     subject = _resolve_subject(packet)
-    member_subject = payload.get("member_subject")
-    if not isinstance(member_subject, dict):
-        member_subject = {}
-
-    subject_type = str(subject.get("type") or "").strip().lower()
-    if subject_type == "group_event":
-        candidates: list[dict[str, Any] | None] = [
-            _normalize_world_envelope_center(subject.get("world_envelope")),
-            _normalize_world_envelope_center(payload.get("world_envelope")),
-            _normalize_world_point(member_subject.get("world_anchor")),
-            _normalize_world_point(payload.get("world")),
-            _normalize_world_point(payload.get("world_anchor")),
-            _normalize_world_point(subject.get("world_anchor")),
-        ]
-    else:
-        candidates = [
-            _normalize_world_point(subject.get("world_anchor")),
-            _normalize_world_point(payload.get("world")),
-            _normalize_world_point(payload.get("world_anchor")),
-            _normalize_world_envelope_center(subject.get("world_envelope")),
-            _normalize_world_envelope_center(payload.get("world_envelope")),
-            _normalize_world_point(member_subject.get("world_anchor")),
-        ]
-
-    composition_id = _mapping_composition_id(packet)
-    for candidate in candidates:
-        if candidate is None:
-            continue
-        point = dict(candidate)
-        if not point.get("composition_id") and composition_id:
-            point["composition_id"] = composition_id
-        if "area_label" not in point:
-            point["area_label"] = payload.get("area_label")
-        return point
-    return None
+    members = subject.get("members")
+    if subject.get("type") == "group_event" and isinstance(members, list):
+        for member in members:
+            if not isinstance(member, dict) or member.get("active") is False:
+                continue
+            if member.get("frame_ts") not in (None, frame_ts):
+                return False
+            if member.get("capture_evidence") not in (None, evidence):
+                return False
+    return True
 
 
 def _resolve_template_value(packet: Packet, key: str) -> Any:
@@ -442,6 +403,31 @@ def _encode_image_bytes(
 
     im.save(buf, format="WEBP", quality=quality, method=4)
     return buf.getvalue(), ".webp", "image/webp"
+
+
+def _encode_stored_image(
+    image: Any, *, fmt: ImageStorageFormat, jpeg_quality: int
+) -> tuple[bytes, str, str, int | None, int | None]:
+    """Take the crop's display size while encoding, never the source packet's frame size."""
+    encoded = _encode_image_bytes(image, fmt=fmt, jpeg_quality=jpeg_quality)
+    if not isinstance(image, (bytes, bytearray, memoryview)):
+        shape = getattr(image, "shape", ())
+        if len(shape) >= 2:
+            return *encoded, int(shape[1]), int(shape[0])
+
+    # Pre-encoded artifacts keep their original bytes, including EXIF orientation.
+    # Probe only the in-memory header, on the same worker that stored the image.
+    try:
+        from io import BytesIO
+        from PIL import Image
+
+        with Image.open(BytesIO(encoded[0]), formats=("JPEG", "PNG", "WEBP")) as stored:
+            width, height = stored.size
+            if "exif" in stored.info and stored.getexif().get(274) in (5, 6, 7, 8):
+                width, height = height, width
+            return *encoded, width, height
+    except Exception:  # A missing codec or unreadable header must not block storage.
+        return *encoded, None, None
 
 
 def _png_chunk(tag: bytes, data: bytes) -> bytes:
@@ -652,11 +638,12 @@ class StoreImagesRuntime(TransformOperatorRuntime):
                 artifact_name=artifact_name,
             )
             stored_size_bytes: int | None = None
+            image_width = image_height = None
 
             should_write = bool(artifact.data is not None)
             if should_write:
-                blob, ext, mime = await context.run_blocking(
-                    _encode_image_bytes,
+                blob, ext, mime, image_width, image_height = await context.run_blocking(
+                    _encode_stored_image,
                     artifact.data,
                     fmt=self._config.format,
                     jpeg_quality=int(self._config.jpeg_quality),
@@ -762,6 +749,9 @@ class StoreImagesRuntime(TransformOperatorRuntime):
             if rel:
                 stored_artifact = packet.artifacts.get(artifact_name) or artifact
                 confidence = _resolve_image_confidence(packet, stored_artifact)
+                frame_matches = _capture_matches_frame(packet, artifact, ts)
+                world = capture_world(_resolve_packet_world_point(packet)) if frame_matches else None
+                origin = camera_id if camera_id != "no_camera" else None
                 packet = add_stored_image_entry(
                     packet,
                     key=artifact_name,
@@ -769,6 +759,9 @@ class StoreImagesRuntime(TransformOperatorRuntime):
                     rel_path=rel,
                     stored_ts_ms=ts_ms,
                     confidence=confidence,
+                    camera_id=origin if should_write else None,
+                    world=world,
+                    frame_matches=frame_matches,
                 )
                 if callable(record_marker):
                     try:
@@ -780,11 +773,13 @@ class StoreImagesRuntime(TransformOperatorRuntime):
                             confidence=confidence,
                             layer_label=layer_label,
                             size_bytes=stored_size_bytes,
+                            image_width=image_width,
+                            image_height=image_height,
                             event_id=event_id,
                             event_code=event_code,
                             tracking_id=tracking_id,
-                            camera_id=camera_id if camera_id != "no_camera" else None,
-                            world=_resolve_packet_world_point(packet),
+                            camera_id=origin,
+                            world=world,
                             capture_evidence=packet.payload.get("capture_evidence"),
                         )
                     except Exception:
@@ -1378,7 +1373,7 @@ class NotifyRuntime(SinkRuntime):
             spatial_status = {
                 "status": "degraded" if degraded else "ready",
                 "reason": mapping.get("reason", "mapping_evidence_missing") if degraded else None,
-                "composition_id": mapping.get("composition_id"),
+                "composition_id": (world_point or {}).get("composition_id") or mapping.get("composition_id"),
                 "had_mapping_gaps": bool(state.spatial_status.get("had_mapping_gaps") or degraded
                                          or state.spatial_history.had_mapping_gaps),
                 "failure_reasons": failure_reasons,
@@ -1402,7 +1397,9 @@ class NotifyRuntime(SinkRuntime):
                 try:
                     dx = float(point["x"]) - float(prev.get("x", 0.0))
                     dz = float(point["z"]) - float(prev.get("z", 0.0))
-                    if (dx * dx + dz * dz) > 0.000_001 or state.mapping_gap:
+                    if prev.get("composition_id") != point["composition_id"]:
+                        point["gap_before"] = True
+                    if (dx * dx + dz * dz) > 0.000_001 or point.get("gap_before"):
                         state.trail.append(point)
                         changed = True
                 except Exception:
@@ -1437,6 +1434,14 @@ class NotifyRuntime(SinkRuntime):
                     rel_path = str(entry.get("rel_path") or "").strip()
                     if not rel_path or rel_path in known_paths:
                         continue
+                    origin = entry.get("camera_id")
+                    if isinstance(origin, str) and origin and origin not in state.access_scope["camera_ids"]:
+                        if len(state.access_scope["camera_ids"]) >= 128:
+                            state.access_scope["complete"] = False
+                        else:
+                            state.access_scope["camera_ids"].append(origin)
+                    if entry.get("world"):
+                        state.access_scope["requires_composition_read"] = True
                     known_paths.add(rel_path)
                     next_list.append(entry)
                     changed = True

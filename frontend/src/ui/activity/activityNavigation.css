@@ -72,7 +72,9 @@
 .repeatedAlerts > summary::-webkit-details-marker { display: none; }
 .repeatedAlerts > summary > span { display: grid; gap: 4px; flex: 1; overflow-wrap: anywhere; }
 .repeatedAlerts > summary small, .repeatedAlerts > summary time { color: var(--muted); font-size: 12px; }
-.repeatedAlerts > summary > img { width: 68px; height: 58px; object-fit: cover; border-radius: 8px; }
+/* Keep WebKit's empty-image outline out of previews while waiting for the queue. */
+.railNotifications img:not([src]) { opacity: 0; }
+.repeatedAlerts > summary > img { flex: none; width: 72px; height: 68px; object-fit: contain; }
 .ongoingAlert { display: flex; flex-wrap: wrap; min-height: 44px; gap: 6px; justify-content: space-between; }
 .ongoingAlert time { font-size: 12px; color: var(--muted); }
 .repeatedAlerts[open] > summary > i:last-child { transform: rotate(180deg); }
@@ -280,7 +282,7 @@ body:has(.activityScreen) .modalBackdrop .modalPanel,
   .railNotifications .markAlertResults { max-width: 100%; white-space: normal; height: auto; }
   .railNotifications .notificationCardGrid { grid-template-columns: minmax(0, 1fr); }
   .railNotifications .notificationCardTitle { -webkit-line-clamp: unset; overflow-wrap: anywhere; }
-  .railNotifications .notificationCardThumb { width: 100%; object-fit: cover; }
+  .railNotifications .notificationCardThumb { width: 100%; height: 92px; }
   .railNotifications .notificationCardTime { white-space: normal; overflow-wrap: anywhere; }
   .notificationContext { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 }

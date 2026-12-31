@@ -225,15 +225,9 @@ function Retention({ t }: { t: Translate }) {
   </details>;
 }
 function Photo({ observation, portrait = false, full = false, t, onAvailability }: { observation: Pick<Observation,"id" | "has_image">; portrait?: boolean; full?: boolean; t: Translate; onAvailability?: (loaded: boolean) => void }) {
-  const [framing, setFraming] = useState<"close" | "wide">("wide");
   const [failedId, setFailedId] = useState<string | null>(null);
   if (observation.has_image === false || failedId === observation.id) return <span className="identityMuted">{t("photoUnavailable")}</span>;
-  return <img className={full ? "identityFullPhoto" : portrait ? "identityPortrait" : "identityPhoto"} src={photoUrl(observation.id)} alt={t("photo")} loading="lazy" referrerPolicy="no-referrer" data-framing={framing} onLoad={event => {
-    const { naturalWidth, naturalHeight } = event.currentTarget;
-    const ratio = naturalWidth / naturalHeight;
-    setFraming(ratio >= 0.64 && ratio <= 1.15 ? "close" : "wide");
-    onAvailability?.(true);
-  }} onError={() => { setFailedId(observation.id); onAvailability?.(false); }} />;
+  return <img className={full ? "identityFullPhoto" : portrait ? "identityPortrait" : "identityPhoto"} src={photoUrl(observation.id)} alt={t("photo")} loading="lazy" referrerPolicy="no-referrer" onLoad={() => onAvailability?.(true)} onError={() => { setFailedId(observation.id); onAvailability?.(false); }} />;
 }
 function GalleryPhotoButton({ observation, index, t, onInspect, onAvailability }: {
   observation: Observation; index: number; t: Translate; onInspect: (button: HTMLButtonElement) => void;

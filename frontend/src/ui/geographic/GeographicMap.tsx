@@ -125,13 +125,23 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
     if (editing) L.control.zoom({ position: "bottomleft", zoomInTitle: t("core.map.zoom_in"), zoomOutTitle: t("core.map.zoom_out") }).addTo(instance);
     L.control.scale({ imperial: false, position: "bottomright" }).addTo(instance);
     setMap(instance);
+    // Capture and device buttons sit above the Leaflet container, outside its event tree.
+    // Only forward a wheel gesture on those markers. Panels and dialogs keep their own scroll.
+    const surface = instance.getContainer();
+    const stage = surface.parentElement;
+    const zoomOverMarker = (event: WheelEvent) => {
+      if (event.defaultPrevented || !(event.target instanceof Element)
+        || !event.target.closest(".geographicElementButton, .geographicNotificationTarget, .spatialCaptureMarker")) return;
+      if (!surface.dispatchEvent(new WheelEvent("wheel", event))) event.preventDefault();
+    };
+    stage?.addEventListener("wheel", zoomOverMarker, { passive: false });
     const observer = new ResizeObserver(() => {
       applyingView.current = true;
       instance.invalidateSize({ debounceMoveend: false });
       applyingView.current = false;
     });
     observer.observe(container.current);
-    return () => { observer.disconnect(); instance.remove(); };
+    return () => { stage?.removeEventListener("wheel", zoomOverMarker); observer.disconnect(); instance.remove(); };
   }, []);
   const selectedNotification = targetNotificationId ? notifications.find(item => item.id === targetNotificationId) : undefined;
   const targetBounds = useCallback((requested: Framing) => {

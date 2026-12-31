@@ -823,6 +823,8 @@ class PipelineTelemetryImageMarker(BaseModel):
     confidence: float | None = None
     layer_label: str | None = None
     size_bytes: int | None = None
+    image_width: int | None = None
+    image_height: int | None = None
     event_id: str | None = None
     event_code: str | None = None
     tracking_id: str | None = None

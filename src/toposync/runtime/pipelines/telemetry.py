@@ -474,6 +474,8 @@ class PipelineTelemetryStore:
         confidence: float | None = None,
         layer_label: str | None = None,
         size_bytes: int | None = None,
+        image_width: int | None = None,
+        image_height: int | None = None,
         event_id: str | None = None,
         event_code: str | None = None,
         tracking_id: str | None = None,
@@ -543,6 +545,12 @@ class PipelineTelemetryStore:
                 parsed_size = 0
             if parsed_size > 0:
                 marker["size_bytes"] = parsed_size
+        if (
+            type(image_width) is int and 0 < image_width <= 0xFFFFFFFF
+            and type(image_height) is int and 0 < image_height <= 0xFFFFFFFF
+        ):
+            marker["image_width"] = image_width
+            marker["image_height"] = image_height
         event = str(event_id or "").strip()
         if event:
             marker["event_id"] = event
@@ -1100,7 +1108,10 @@ def _write_persisted_payload(writer: _PersistWriter, view: _TelemetryPersistence
         for _, markers in view.image_markers
         for marker in markers
     )
-    flags = (1 if include_hist else 0) | (2 if include_origins else 0)
+    include_dimensions = any(
+        "image_width" in marker for _, markers in view.image_markers for marker in markers
+    )
+    flags = (1 if include_hist else 0) | (2 if include_origins else 0) | (4 if include_dimensions else 0)
     writer.u32(flags)
     writer.f64(float(view.captured_at or 0.0))
 
@@ -1168,17 +1179,23 @@ def _write_persisted_payload(writer: _PersistWriter, view: _TelemetryPersistence
             writer.text(str(marker.get("event_code") or ""))
             writer.text(str(marker.get("tracking_id") or ""))
 
-    if not include_origins:
-        return
-    for _, markers in image_items:
-        for marker in markers:
-            writer.text(marker.get("event_origin") or "")
-            writer.text(marker.get("camera_id") or "")
-            point = marker.get("world")
-            writer.text(point["composition_id"] if point else "")
-            if point:
-                writer.f64(point["x"])
-                writer.f64(point["z"])
+    if include_origins:
+        for _, markers in image_items:
+            for marker in markers:
+                writer.text(marker.get("event_origin") or "")
+                writer.text(marker.get("camera_id") or "")
+                point = marker.get("world")
+                writer.text(point["composition_id"] if point else "")
+                if point:
+                    writer.f64(point["x"])
+                    writer.f64(point["z"])
+
+    # Keep a separate trailer so older v4 readers still align all origin records.
+    if include_dimensions:
+        for _, markers in image_items:
+            for marker in markers:
+                writer.u32(marker.get("image_width", 0))
+                writer.u32(marker.get("image_height", 0))
 
 
 def _decode_persisted_payload(
@@ -1495,6 +1512,19 @@ def _load_persisted_payload_into_store(store: PipelineTelemetryStore, payload: b
                     marker["camera_id"] = camera_id
                 if point:
                     marker["world"] = point
+
+    if flags & 4:
+        for pipeline_name, count in origin_blocks:
+            markers = store._image_markers_by_pipeline.get(pipeline_name, ())
+            retained = iter(markers)
+            for index in range(count):
+                width, height = reader.u32(), reader.u32()
+                if index < count - len(markers):
+                    continue
+                marker = next(retained)
+                if width and height:
+                    marker["image_width"] = width
+                    marker["image_height"] = height
 
     store.mark_clean()
 

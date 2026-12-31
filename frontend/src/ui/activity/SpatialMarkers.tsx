@@ -6,7 +6,23 @@ import { CaptureImage } from "./CaptureImage";
 import { SpatialContext } from "./SpatialActivity";
 import { controlObstacle, spatialLabels, type Obstacle, type SpatialLabel, type SpatialProject } from "./SpatialLayout";
 
-function SpatialThumbnail({ label, active, width }: { label: SpatialLabel; active: boolean; width: number }) {
+type Viewport = { width: number; height: number };
+
+function previewBounds(label: SpatialLabel, { width, height }: Viewport) {
+  const cardWidth = Math.min(224, width - 12);
+  const above = label.top;
+  const below = height - label.top - 44;
+  const cardHeight = Math.min(174, Math.max(above, below) - 12);
+  const center = label.left + label.width / 2;
+  return {
+    width: cardWidth,
+    height: cardHeight,
+    left: Math.max(6, Math.min(width - cardWidth - 6, center - cardWidth / 2)) - label.left,
+    top: above > below ? -cardHeight - 6 : 50,
+  };
+}
+
+function SpatialThumbnail({ label, active, viewport }: { label: SpatialLabel; active: boolean; viewport: Viewport }) {
   const { locale } = i18n.useI18n();
   const [ready, setReady] = useState(false);
   const [step, setStep] = useState(0);
@@ -30,11 +46,10 @@ function SpatialThumbnail({ label, active, width }: { label: SpatialLabel; activ
     return () => window.clearInterval(interval);
   }, [active, markers.length, first]);
   const marker = markers[active ? step % markers.length : 0];
-  const left = Math.max(4, Math.min(width - 164, label.left + label.width / 2 - 80)) - label.left;
   return <span className="spatialThumbnail" aria-hidden="true">
     {active && label.preview && (markers.length > 1 ? <span>{step % markers.length + 1}/{markers.length}</span> : <Icon name="image" />)}
     {ready && <span className={active ? "spatialPreview" : "spatialMiniature"}
-      style={active ? { left, top: label.top < 146 ? 48 : -140 } : undefined}>
+      style={active ? previewBounds(label, viewport) : undefined}>
       <CaptureImage key={captureId(marker)} capture={marker} />
       {active && <span>
         {marker.camera_name || marker.camera_id || marker.pipeline_name}
@@ -44,7 +59,7 @@ function SpatialThumbnail({ label, active, width }: { label: SpatialLabel; activ
   </span>;
 }
 
-function SpatialMarker({ label, open, width }: { label: SpatialLabel; open: () => void; width: number }) {
+function SpatialMarker({ label, open, viewport }: { label: SpatialLabel; open: () => void; viewport: Viewport }) {
   const { t, locale } = i18n.useI18n();
   const pointer = useRef<{ x: number; y: number }>();
   const [active, setActive] = useState(false);
@@ -69,13 +84,14 @@ function SpatialMarker({ label, open, width }: { label: SpatialLabel; open: () =
       event.currentTarget.focus({ preventScroll: true });
       open();
     }}>
-    {(label.preview || active) && <SpatialThumbnail label={label} active={active} width={width} />}
+    {(label.preview || active) && <SpatialThumbnail label={label} active={active} viewport={viewport} />}
     <Icon name={label.origin === "position" ? "location-dot" : "video"} />
     <span>{display}</span>
   </button>;
 }
 
-export function SpatialMarkers({ project, width, height, controls = [], obstacles = [] }: {
+export function SpatialMarkers({ project, width, height, controls = [], obstacles = [], moving }: {
+  moving?: boolean;
   project: SpatialProject; width: number; height: number;
   obstacles?: Obstacle[];
   controls?: { screenX: number; screenY: number }[];
@@ -115,14 +131,14 @@ export function SpatialMarkers({ project, width, height, controls = [], obstacle
   if (!enabled || !layer) return null;
   const avoid = controls.map(control => controlObstacle(control)).concat(reserved, obstacles);
   const labels = spatialLabels(layer.points, project, width, height, avoid);
-  return <div className="spatialCaptures" ref={root}>
+  return <div className="spatialCaptures" ref={root} style={moving ? { visibility: "hidden" } : undefined}>
     <svg width={width} height={height} aria-hidden="true">
       {labels.map(label => <g key={label.groups[0].id} data-origin={label.origin}>
         <line x1={label.x} y1={label.y} x2={label.left + label.width / 2} y2={label.top + 22} />
         <circle cx={label.x} cy={label.y} r={4} />
       </g>)}
     </svg>
-    {labels.map(label => <SpatialMarker key={label.groups[0].id} label={label} width={width}
+    {labels.map(label => <SpatialMarker key={label.groups[0].id} label={label} viewport={{ width, height }}
       open={() => layer.show(label.origin, label.groups)} />)}
   </div>;
 }

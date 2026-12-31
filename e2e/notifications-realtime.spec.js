@@ -146,6 +146,48 @@ test("main screen keeps global and selected-notification SSE separate", async ({
   expect(detailOpens.map((event) => event.url).join("\n")).toContain("/api/notifications/notif-one/stream");
 });
 
+test("narrow notifications keep wide and tall evidence intact in groups, cards and details", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 690 });
+  await mockNotificationsApi(page);
+  const records = NOTIFICATIONS.map(({ id }) => ({
+    ...NOTIFICATIONS[0], id, viewed: true, imageUrl: "/files/test/wide.jpg",
+    payload: { ...NOTIFICATIONS[0].payload, pipeline_name: "entry",
+      stored_images: { main: [{ rel_path: "test/wide.jpg" }, { rel_path: "test/tall.jpg" }] } },
+  }));
+  await page.route(/\/api\/notifications(?:\?.*)?$/, route => route.fulfill({ json: { notifications: records, next_cursor: null } }));
+  await page.route("**/api/notifications/notif-*", route => {
+    const record = records.find(item => route.request().url().endsWith(item.id));
+    return record ? route.fulfill({ json: record }) : route.fallback();
+  });
+  await page.route("**/files/test/*.jpg*", route => {
+    const [width, height] = route.request().url().includes("tall") ? [80, 640] : [640, 80];
+    return route.fulfill({ contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>` });
+  });
+  await page.goto("/");
+  await page.locator(".notificationsToggleButton").click();
+  const summary = page.locator(".repeatedAlerts summary");
+  await expect(summary.locator("img")).toHaveCSS("object-fit", "contain");
+  await summary.click();
+  const card = page.locator(".notificationCard").first();
+  await expect(card.locator("img")).toHaveJSProperty("naturalWidth", 640);
+  await expect(card.locator("img")).toHaveCSS("object-fit", "contain");
+  await card.click();
+  const photo = page.locator(".notificationGalleryImage");
+  const strip = page.locator(".notificationGalleryThumbButton");
+  await expect(photo).toHaveJSProperty("naturalWidth", 640);
+  await expect(photo).toHaveCSS("object-fit", "contain");
+  await expect(strip).toHaveCount(2);
+  await expect(strip.last().locator("img")).toHaveCSS("object-fit", "contain");
+  const nextPosition = () => page.locator(".notificationGalleryNav").last().evaluate(button => button.offsetTop);
+  const initialPosition = await nextPosition();
+  await strip.last().click();
+  await expect(photo).toHaveJSProperty("naturalHeight", 640);
+  expect(await nextPosition()).toBe(initialPosition);
+  expect(await page.locator(".notificationGalleryStage").evaluate(stage =>
+    stage.scrollWidth === stage.clientWidth && stage.querySelector("img").clientWidth === stage.clientWidth)).toBe(true);
+});
+
 test("notification details keep their subject while new events arrive after idle", async ({ page }) => {
   await mockNotificationsApi(page);
   await page.goto("/");

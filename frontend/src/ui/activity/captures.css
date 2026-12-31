@@ -121,59 +121,66 @@
 }
 .captureFrame, .captureLarge, .captureStrip > span { position: relative; overflow: hidden; }
 .captureFrame { width: 100%; min-height: 0; flex: 1; background: var(--color-application-background-secondary); }
-.captureImage { display: block; width: 100%; height: 100%; object-fit: cover; }
-.captureShelf.isSingle .captureImage { object-fit: contain; }
+.captureImage { display: block; width: 100%; height: 100%; object-fit: contain; }
 .captureMissing { justify-content: center; height: 100%; color: var(--color-text-muted); flex-direction: column; font-size: var(--font-size-12); }
 .captureMissing .fa-solid { font-size: var(--font-size-18); }
+/* Keep all controls and metadata outside the image, including short panoramas. */
 .captureCaption {
   display: grid;
-  width: 100%;
-  box-sizing: border-box;
-  padding: var(--space-2) var(--space-3);
-  align-content: center;
-  gap: var(--space-1);
-  height: 62px;
   grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  gap: 2px;
+  width: 100%;
+  flex: 0 0 74px;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  line-height: 18px;
+  font-size: var(--font-size-12);
+  color: var(--color-text-muted);
 }
-.captureCaption > span { min-width: 0; justify-content: space-between; font-size: var(--font-size-12); color: var(--color-text-muted); }
 .captureCaption strong { color: var(--color-text-primary); font-size: var(--font-size-13); }
-.captureCaption > span > :first-child, .captureStory > strong, .captureStats > span, .captureEventBadge {
+.captureCaption strong, .captureSource, .captureStory > strong, .captureStats > span, .captureEventBadge {
+  min-width: 0;
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
 }
-.captureCaption > span > :last-child { flex: none; }
-.captureTime, .captureEventBadge, .captureLarge > .fa-solid, .captureNotice {
-  background: rgb(5 12 23 / 90%);
-  color: white;
-  position: absolute;
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--space-2);
-  font-size: var(--font-size-12);
-  font-variant-numeric: tabular-nums;
-  line-height: var(--line-height-normal);
+.captureStamp { justify-content: space-between; min-width: 0; font-variant-numeric: tabular-nums; }
+.captureStamp time { white-space: nowrap; }
+.captureEventBadge {
+  font-size: var(--font-size-11);
   font-weight: var(--font-weight-semibold);
+  color: #111b2c;
+  padding-inline: 5px;
+  line-height: 18px;
+  border-radius: var(--space-1);
 }
-.captureTime { top: var(--space-2); left: var(--space-2); }
-.captureEventBadge { bottom: var(--space-2); right: var(--space-2); max-width: 72%; color: #111b2c; }
 .captureNotice {
-  top: var(--space-2);
-  right: var(--space-2);
+  position: absolute;
+  right: 2px;
+  bottom: 29px;
   cursor: pointer;
-  min-width: var(--control-height-l);
-  min-height: var(--control-height-l);
+  color: var(--color-accent-teal);
+  background: transparent;
+  border-radius: var(--radius-control);
+  width: var(--control-height-l);
+  height: var(--control-height-l);
   border: 0;
   justify-content: center;
 }
-.captureNotice:hover { background: var(--color-action-background); }
-.captureTile.isGroup + .captureNotice { right: auto; left: var(--space-4); top: var(--space-4); }
+.captureTile:has(+ .captureNotice) :is(.captureCaption strong, .captureSource) { margin-right: 36px; }
+.captureNotice:hover { background: var(--color-accent-background-strong); }
+.captureTile.isGroup + .captureNotice { top: 2px; bottom: auto; }
 .captureNotice .fa-solid { font-size: var(--font-size-16); }
 .captureTile.isGroup { padding: var(--space-3); align-items: center; flex-direction: row; gap: var(--space-4); }
-.captureTile.isGroup .captureFrame { flex: none; height: 100%; width: 32%; max-width: 240px; border-radius: var(--radius-tooltip); }
+.captureTile.isGroup .captureFrame { flex: none; height: 100%; width: 38%; max-width: 280px; border-radius: var(--radius-tooltip); }
 .captureStory { min-width: 0; flex: 1; display: flex; gap: var(--space-1); flex-direction: column; }
+.captureTile:has(+ .captureNotice) .captureStory { padding-right: 36px; }
 .captureStory time { font-size: var(--font-size-12); color: var(--color-text-muted); }
 .captureStory > strong { font-size: var(--font-size-16); }
 .captureStats { gap: var(--space-1); color: var(--color-text-muted); font-size: var(--font-size-12); white-space: nowrap; }
+.captureStats > span:last-child { flex: none; }
+.captureStats > span + span::before { content: "· "; }
 .captureStrip { margin-top: var(--space-2); min-width: 0; gap: var(--space-1); }
 .captureStrip > span { height: 40px; width: 64px; border-radius: var(--space-2); }
 .captureStrip .captureMissing > span { display: none; }
@@ -199,8 +206,9 @@
   .isCaptureViewer .fullscreenImageViewerCaption { flex-direction: column; gap: var(--space-1); }
 }
 .captureLarge { aspect-ratio: 16 / 10; max-height: min(42dvh, 360px); background: var(--color-application-background); }
-.captureLarge img { object-fit: contain; }
-.captureLarge > .fa-solid { top: var(--space-2); right: var(--space-2); padding: var(--space-3); }
+.captureLarge img { min-height: 0; flex: 1; }
+.captureExpand { width: 100%; display: flex; align-items: center; justify-content: flex-end; padding: 6px 10px; box-sizing: border-box; gap: var(--space-2); background: var(--color-surface-solid); }
+.captureExpand .fa-solid { margin-left: auto; }
 .captureFacts { display: grid; gap: var(--space-2); font-size: var(--font-size-14); margin-bottom: 0; }
 .captureFacts div { display: grid; grid-template-columns: minmax(80px, 33%) minmax(0, 1fr); gap: var(--space-2); }
 .captureFacts dt { color: var(--color-text-muted); }
@@ -234,26 +242,25 @@
   .captureTile.isGroup { gap: var(--space-2); padding: var(--space-2); }
   .captureStory > strong { font-size: var(--font-size-14); }
   .captureCaption { padding-inline: var(--space-2); }
-  .captureCaption > span { font-size: var(--font-size-11); gap: var(--space-1); }
+  .captureCaption { font-size: var(--font-size-11); }
+  .captureCaption > span { gap: var(--space-1); }
   .captureCaption strong { font-size: var(--font-size-12); }
 }
+.capturePosition.isStacked .captureTile { flex-direction: column; }
+.capturePosition.isStacked .captureFrame { width: 100%; max-width: none; flex: 1; }
+.capturePosition.isStacked .captureStory { width: 100%; flex: none; box-sizing: border-box; }
+.capturePosition.isStacked .captureNotice { top: auto; bottom: 10px; }
 @container (max-width: 510px) {
-  .captureTile.isGroup {
-    display: grid;
-    grid-template-columns: minmax(0, 38%) minmax(0, 1fr);
-    grid-template-rows: repeat(3, minmax(0, 1fr));
-    row-gap: 0;
-  }
-  .captureTile.isGroup .captureFrame { grid-column: 1; grid-row: 1 / 4; width: 100%; }
-  .captureStory { display: contents; }
-  .captureStory time { align-self: end; }
-  .captureStats { align-self: start; }
-  .captureStrip { grid-column: 1 / -1; }
-  .captureStrip > span { width: 26%; }
+  .captureStory { gap: 3px; }
+  .captureStrip { margin-top: 3px; }
+  .captureStrip > span { min-width: 0; }
+  .captureStats { flex-wrap: wrap; white-space: normal; }
+  .captureStats > span { width: 100%; }
+  .captureStats > span + span::before { content: none; }
 }
 @container (max-width: 360px) {
   .captureActions [role="group"] button { padding-inline: var(--space-2); font-size: var(--font-size-12); gap: var(--space-1); }
   .captureToolbar .pillButton { font-size: var(--font-size-12); padding-inline: var(--space-2); }
-  .captureTime, .captureEventBadge { font-size: var(--font-size-11); }
+  .captureCaption { padding-inline: 6px; }
   .captureStats, .captureStory time { font-size: var(--font-size-11); }
 }

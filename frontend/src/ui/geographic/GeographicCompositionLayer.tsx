@@ -103,40 +103,74 @@ export function GeographicCompositionLayer({ map, composition, reference, elemen
     }
     return () => unsubscribers.forEach(unsubscribe => unsubscribe());
   }, [composition.elements, elementTypesById, invalidate]);
+  const ordered = useMemo(() => orderElementsForMain2D(composition.elements, elementTypesById), [composition.elements, elementTypesById]);
+  const interactive = Boolean(onActivate);
   useEffect(() => {
     const output = canvas.current;
-    if (!output) return;
-    let frame = 0;
-    function draw() {
+    const context = output?.getContext("2d");
+    if (!output || !context) return;
+    let frame = 0, sharpen = 0;
+    let painted: { x: number; y: number; zoom: number; width: number; height: number; dpr: number } | undefined;
+    const targets: Array<{ elementId: string; marker: Main2DMarker; location: { lat: number; lng: number } }> = [];
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(draw); };
+    const repaint = () => { painted = undefined; schedule(); };
+    const draw = () => {
       frame = 0;
-      const context = output!.getContext("2d");
-      if (!context) return;
+      clearTimeout(sharpen);
       const { x: width, y: height } = map.getSize();
       const dpr = window.devicePixelRatio || 1;
-      output!.width = width * dpr; output!.height = height * dpr;
-      output!.style.width = `${width}px`; output!.style.height = `${height}px`;
-      const viewport = geographicViewport(map, reference, output!);
+      const zoom = map.getZoom();
       const origin = projectGeographicPoint(map, reference, { x: 0, z: 0 });
-      context.scale(dpr, dpr); context.translate(origin.x, origin.y); context.rotate(reference.rotationDegrees * Math.PI / 180);
-      context.globalAlpha = selected ? 1 : 0.55;
+      // A narrow margin lets the compositor move the existing floor without exposing blank edges.
+      const margin = Math.min(80, Math.round(Math.min(width, height) * 0.08));
+      const surfaceWidth = width + 2 * margin, surfaceHeight = height + 2 * margin;
+      const scale = painted ? map.getZoomScale(zoom, painted.zoom) : 1;
+      const left = painted ? origin.x - (painted.x + margin) * scale : 0;
+      const top = painted ? origin.y - (painted.y + margin) * scale : 0;
+      if (painted && width === painted.width && height === painted.height && dpr === painted.dpr
+        && scale <= 2 && left <= 0 && top <= 0
+        && left + surfaceWidth * scale >= width && top + surfaceHeight * scale >= height) {
+        output.style.transform = `translate3d(${left}px, ${top}px, 0) scale(${scale})`;
+        // Pan at native resolution indefinitely. Only a scaled preview needs an exact redraw at rest.
+        if (scale !== 1) sharpen = window.setTimeout(repaint, 100);
+      } else {
+        const pixelsWide = Math.round(surfaceWidth * dpr), pixelsHigh = Math.round(surfaceHeight * dpr);
+        if (output.width !== pixelsWide) output.width = pixelsWide;
+        if (output.height !== pixelsHigh) output.height = pixelsHigh;
+        output.style.width = `${surfaceWidth}px`; output.style.height = `${surfaceHeight}px`;
+        output.style.transformOrigin = "0 0";
+        output.style.transform = `translate3d(${-margin}px, ${-margin}px, 0)`;
+        context.resetTransform();
+        context.clearRect(0, 0, output.width, output.height);
+        context.beginPath();
+        const viewport = geographicViewport(map, reference, output);
+        context.scale(dpr, dpr); context.translate(origin.x + margin, origin.y + margin); context.rotate(reference.rotationDegrees * Math.PI / 180);
+        context.globalAlpha = selected ? 1 : 0.55;
+        targets.length = 0;
+        for (const element of ordered) {
+          const definition = elementTypesById[element.type];
+          context.save();
+          try {
+            if (definition?.render2D) definition.render2D({ ctx: context, element, elements: composition.elements, viewport });
+            else {
+              const point = viewport.worldToScreen(element.position);
+              context.fillStyle = "#1673c9"; context.beginPath(); context.arc(point.x, point.y, 5, 0, Math.PI * 2); context.fill();
+            }
+            const marker = interactive && definition?.getMain2DMarker?.({ element });
+            if (marker) targets.push({ marker, elementId: element.id, location: localToGeographic(marker, reference) });
+          } catch (error) { console.warn("[geographic:element]", element.id, error); }
+          finally { context.restore(); }
+        }
+        painted = { x: origin.x, y: origin.y, zoom, width, height, dpr };
+      }
+      // Keep targets, paths and capture obstacles in exact screen coordinates on every frame.
       const nextMarkers: ScreenMarker[] = [];
-      for (const element of orderElementsForMain2D(composition.elements, elementTypesById)) {
-        const definition = elementTypesById[element.type];
-        context.save();
+      for (const { marker, elementId, location } of targets) {
         try {
-          if (definition?.render2D) definition.render2D({ ctx: context, element, elements: composition.elements, viewport });
-          else {
-            const point = viewport.worldToScreen(element.position);
-            context.fillStyle = "#1673c9"; context.beginPath(); context.arc(point.x, point.y, 5, 0, Math.PI * 2); context.fill();
-          }
-          const marker = definition?.getMain2DMarker?.({ element });
-          if (onActivate && marker) {
-            const screen = projectGeographicPoint(map, reference, marker);
-            if (screen.x >= -44 && screen.y >= -44 && screen.x <= width + 44 && screen.y <= height + 44)
-              nextMarkers.push({ ...marker, elementId: element.id, screenX: screen.x, screenY: screen.y });
-          }
-        } catch (error) { console.warn("[geographic:element]", element.id, error); }
-        finally { context.restore(); }
+          const screen = projectLocation(map, location);
+          if (screen.x >= -44 && screen.y >= -44 && screen.x <= width + 44 && screen.y <= height + 44)
+            nextMarkers.push({ ...marker, elementId, screenX: screen.x, screenY: screen.y });
+        } catch { /* Outside the geographic viewport. */ }
       }
       setMarkers(nextMarkers);
       const nextPins: ScreenPin[] = [];
@@ -157,11 +191,13 @@ export function GeographicCompositionLayer({ map, composition, reference, elemen
         } catch { /* Invalid positions never acquire a geographic marker. */ }
       }
       setPins(nextPins);
-    }
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(draw); };
-    schedule(); map.on("move zoom resize", schedule); output.addEventListener("toposync:invalidate", schedule);
-    return () => { cancelAnimationFrame(frame); map.off("move zoom resize", schedule); output.removeEventListener("toposync:invalidate", schedule); };
-  }, [map, composition, reference, elementTypesById, selected, onActivate, version, t]);
+    };
+    schedule(); map.on("move zoom resize", schedule); output.addEventListener("toposync:invalidate", repaint);
+    return () => {
+      clearTimeout(sharpen); cancelAnimationFrame(frame);
+      map.off("move zoom resize", schedule); output.removeEventListener("toposync:invalidate", repaint);
+    };
+  }, [map, composition.elements, ordered, reference, elementTypesById, selected, interactive, version, t]);
   const markerGroups = useMemo(() => clusterMain2DMarkers({
     markers: markers.map(marker => ({ ...marker, id: marker.elementId, stageX: marker.screenX, stageY: marker.screenY })),
     transform: { x: 0, y: 0, scale: 1 }, thresholdPx: 44, clusterTitle: count => t("core.map.devices", { count }),

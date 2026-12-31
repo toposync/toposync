@@ -151,7 +151,14 @@ export function MainViewportVector2D({
     getOrCreateMain2DEffectManifest({ compositionId, elements, elementTypesById, bounds, targets: effectTargets, signal }),
     [compositionId, elementTypesById, effectCacheKey],
   );
-  const effects = useRenderManifest(effectCacheKey ? loadEffects : null, "effects");
+  // An unlit plan needs no WebGL passes. Once visible, retain this loader across
+  // opacity changes so a switch never cancels a capture or reloads its images.
+  const hasVisibleEffect = effectTargets.some(target => (target.opacity ?? 1) > 0);
+  const [requestedEffects, setRequestedEffects] = useState<{ load: typeof loadEffects }>();
+  useEffect(() => {
+    setRequestedEffects(previous => previous?.load === loadEffects ? previous : hasVisibleEffect ? { load: loadEffects } : undefined);
+  }, [hasVisibleEffect, loadEffects]);
+  const effects = useRenderManifest(requestedEffects?.load === loadEffects ? loadEffects : null, "effects");
   const effectManifest = effects.manifest;
 
   const effectOpacityById = useMemo(() => {

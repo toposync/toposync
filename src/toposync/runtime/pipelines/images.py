@@ -52,6 +52,9 @@ def add_stored_image_entry(
     rel_path: str,
     stored_ts_ms: int,
     confidence: float | None = None,
+    camera_id: str | None = None,
+    world: dict | None = None,
+    frame_matches: bool = True,
     max_entries_per_key: int = 64,
 ) -> Packet:
     normalized_key = normalize_image_key(key)
@@ -70,6 +73,11 @@ def add_stored_image_entry(
         "mime_type": str(artifact.mime_type or "") or None,
         "stored_ts_ms": int(stored_ts_ms),
     }
+    if camera_id:
+        entry["camera_id"] = camera_id
+    if world or not frame_matches:
+        # Explicit null prevents a legacy time lookup for unrelated pixels.
+        entry["world"] = world if frame_matches else None
     publication = artifact.metadata.get("published_at_ms")
     if type(publication) in (int, float) and math.isfinite(publication) and publication >= 0:
         entry["published_at_ms"] = publication

@@ -175,6 +175,34 @@ test("detections, trails and details use their owning composition and update wit
   expect(commands).toHaveLength(0);
 });
 
+test("wheel on a device zooms the floor without reallocating its surface or activating the device", async ({ page }) => {
+  await openMap(page);
+  const control = page.getByRole("button", { name: "First switch", exact: true });
+  const floor = page.locator('.geographicCompositionLayer[data-composition-id="geographic-first"] canvas');
+  const width = () => floor.evaluate(canvas => {
+    const xs = canvas.geographicTestVertices?.map(point => point.x) ?? [];
+    return xs.length ? Math.max(...xs) - Math.min(...xs) : 0;
+  });
+  await expect.poll(width).toBeGreaterThan(0);
+  const initial = await width();
+  await floor.evaluate(canvas => {
+    canvas.resizeCount = 0;
+    new MutationObserver(changes => canvas.resizeCount += changes.length).observe(canvas, { attributeFilter: ["width", "height"] });
+  });
+  await control.hover();
+  await page.mouse.wheel(0, 45);
+  await expect.poll(width).toBeLessThan(initial * 0.75);
+  await control.hover();
+  await page.mouse.wheel(0, -45);
+  await expect.poll(width).toBeCloseTo(initial, 0);
+  await expect.poll(() => floor.evaluate(canvas => new DOMMatrix(getComputedStyle(canvas).transform).a)).toBe(1);
+  expect(await floor.evaluate(canvas => canvas.resizeCount)).toBe(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await control.click();
+  await expect(page.getByRole("dialog").filter({ hasText: "switch.geographic-first" })).toBeVisible();
+  expect(commands).toHaveLength(0);
+});
+
 test("only explicit controls operate an entity and another composition opens its own controls", async ({ page }) => {
   await openMap(page);
   await page.getByRole("button", { name: "First switch", exact: true }).click();
@@ -227,12 +255,14 @@ test("mobile layout, keyboard access and editor reuse permission without moving 
   await openOptions(page);
   await expect.poll(() => page.evaluate(() => {
     const layer = document.querySelector(".georeferenceMap .geographicCompositionLayer");
-    const points = layer.querySelector("canvas").geographicTestVertices;
+    const surface = layer.querySelector("canvas");
+    const points = surface.geographicTestVertices;
     const pin = layer.querySelector(".geographicPinPosition");
     if (!points?.length || !pin) return Infinity;
     const uniquePoints = Array.from(new Map(points.map(point => [`${point.x},${point.y}`, point])).values());
     const center = uniquePoints.reduce((total, point) => ({ x: total.x + point.x / uniquePoints.length, y: total.y + point.y / uniquePoints.length }), { x: 0, y: 0 });
-    return Math.hypot(parseFloat(pin.style.left) - center.x, parseFloat(pin.style.top) - center.y);
+    const projected = new DOMPoint(center.x, center.y).matrixTransform(new DOMMatrix(getComputedStyle(surface).transform));
+    return Math.hypot(parseFloat(pin.style.left) - projected.x, parseFloat(pin.style.top) - projected.y);
   })).toBeLessThanOrEqual(1);
   await screenshot(page, "map-editor-mobile.png");
   await page.getByText("Find a place", { exact: true }).click();
@@ -538,8 +568,7 @@ test.describe('map continuity', () => {
   test('position preview stays visible while controls scroll and invalid input is retained', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await openMap(page);
-    await page.getByRole('button', { name: 'Edit', exact: true }).click();
-    await page.getByRole('button', { name: 'Position on map', exact: true }).click();
+    await openPositionEditor(page);
     const preview = page.locator('.georeferenceMap .geographicMapStage');
     expect((await preview.boundingBox()).height).toBeGreaterThan(130);
     await page.getByLabel('Orientation', { exact: true }).fill('');

@@ -145,6 +145,57 @@ def test_photo_position_uses_frame_then_exact_trail_time_and_source(client):
             assert detail["markers"] == group["markers"]
 
 
+def test_capture_history_matches_the_same_subject_and_millisecond_only(client):
+    photos = [
+        {"rel_path": marker(client, str(ts), ts, camera_id="front"), "stored_ts_ms": ts * 1000}
+        for ts in range(200, 206)
+    ]
+    photos[-1]["world"] = None  # Explicitly unrelated pixels, despite the same timestamp.
+    payload = {
+        "access_scope": {"camera_ids": ["front"]},
+        "subject_id": "a",
+        "stored_images": {"main": photos},
+        "trail": [{**POINT, "ts": 202, "x": 9}],
+        "spatial_history": {
+            "version": 1,
+            "trails": [
+                {"subject_id": "a", "points": [
+                    {**POINT, "ts": 200, "scope": "test"},
+                    {**POINT, "ts": 202, "scope": "test"},
+                    {**POINT, "ts": 203, "scope": "test"},
+                    {**POINT, "ts": 203.0001, "scope": "test", "x": 2},
+                    {**POINT, "ts": 204.005, "scope": "test"},
+                    {**POINT, "ts": 205, "scope": "test"},
+                ]},
+                {"subject_id": "b", "points": [
+                    {**POINT, "ts": 200, "scope": "test", "x": 5},
+                    {**POINT, "ts": 201, "scope": "test"},
+                ]},
+            ],
+        },
+    }
+    notice, _ = client.app.state.notifications.store.upsert(
+        type="pipelines.event", title="Cadence", payload=payload,
+    )
+    for query in ({}, {"notification_id": notice.id}):
+        photos = page(client, **query)["markers"]
+        assert [photo["world"] for photo in photos] == [None] * 5 + [POINT]
+        groups = page(client, mode="spatial", **query)["groups"]
+        assert [group["count"] for group in groups] == [5, 1]
+        assert page(client, group_id=groups[-1]["id"], **query)["markers"] == photos[-1:]
+
+    for title, overrides in [
+        ("group", {"subject_id": "group", "subject_type": "group_event"}),
+        ("restarted", {"event": {"duration_status": "clock_changed"}}),
+        ("multiple", {"access_scope": {"camera_ids": ["front", "rear"]}}),
+    ]:
+        record, _ = client.app.state.notifications.store.upsert(
+            type="pipelines.event", title=title, payload={**payload, **overrides}
+        )
+        photos = page(client, notification_id=record.id)["markers"]
+        assert photos[-1]["world"] is None
+
+
 def test_legacy_cover_position_needs_an_unambiguous_clock_and_camera(client):
     for name, cameras, status in [
         ("missing", [], "observed"),
@@ -271,6 +322,26 @@ def test_notice_reports_missing_index_entries_even_after_the_last_marker_is_evic
         focused = page(client, notification_id=record.id, mode=mode)
         assert focused["total"] == 0 and focused["partial"]
         assert not page(client, notification_id="absent", mode=mode)["partial"]
+
+
+def test_legacy_camera_requires_matching_recorded_event_and_filename(client):
+    event = "grp:camera:front_door:wide:session:21"
+    marker(client, "12000__front_door__person__group__group_event__update", 12, event_id=event)
+    marker(client, "11000__back__cat__pet__event__open", 11, event_id="evt:camera:back:main:7:8")
+    marker(client, "10000__front_door__person__group__group_event__update", 10,
+           event_id=event, camera_id="explicit")
+    marker(client, "9000__wrong__person__group__group_event__update", 9, event_id=event)
+    marker(client, "8000__front_door__person__group__group_event__update", 7, event_id=event)
+    marker(client, "6000__front_door__person__group__event__update", 6, event_id=event)
+    marker(client, "5000__front_door__person__group__group_event__update", 5)
+    marker(client, "4000__no_camera__cat__pet__event__open", 4, event_id="evt:camera:no_camera:main:7:8")
+    items = page(client)["markers"]
+    assert [item["camera_id"] for item in items] == ["front_door", "back", "explicit"] + [None] * 5
+    assert not any(item["camera_inferred"] for item in items)
+    for mode in ("items", "groups", "spatial", "cameras", "bins"):
+        assert page(client, mode=mode, camera_id="front_door", created_before=20)["total"] == 1
+    group = page(client, mode="cameras")["groups"][0]
+    assert page(client, group_id=group["id"])["markers"] == items[:1]
 
 
 def test_spatial_groups_separate_floors_and_keep_inferred_sources_distinct(client, monkeypatch):
@@ -429,6 +500,36 @@ def test_origin_survives_checkpoint_and_reduced_retention(client):
     assert page(client, created_after=3)["partial"] is False
 
 
+def test_stored_dimensions_survive_retention_and_grouping_without_files(client):
+    marker(client, "dropped", 1, image_width=11, image_height=12)
+    marker(client, "tall", 2, event_id="one", camera_id="front", image_width=45, image_height=91)
+    marker(client, "legacy", 3, event_id="one")
+    marker(client, "wide", 4, event_id="one", image_width=921, image_height=64)
+    saved = client.app.state.pipeline_telemetry_store.dump_checkpoint_bytes()
+    restored = PipelineTelemetryStore(max_image_markers_per_pipeline=3)
+    restored.load_checkpoint_bytes(saved)
+    client.app.state.pipeline_telemetry_store = restored
+    items = page(client)["markers"]
+    (group,) = page(client, mode="groups")["groups"]
+    assert group["markers"] == items
+    assert [(m["image_width"], m["image_height"]) for m in items] == [(921, 64), (None, None), (45, 91)]
+    assert items[-1]["camera_id"] == "front"
+
+
+def test_dimensions_trailer_is_independent_of_origin_and_requires_valid_pairs(client):
+    marker(client, "wide", 1, image_width=320, image_height=40)
+    marker(client, "missing-height", 2, image_width=300)
+    marker(client, "zero", 3, image_width=0, image_height=400)
+    marker(client, "overflow", 4, image_width=2**32, image_height=1)
+    checkpoint = client.app.state.pipeline_telemetry_store.dump_checkpoint_bytes()
+    restored = PipelineTelemetryStore()
+    restored.load_checkpoint_bytes(checkpoint)
+    client.app.state.pipeline_telemetry_store = restored
+    items = page(client)["markers"]
+    assert (items[-1]["image_width"], items[-1]["image_height"]) == (320, 40)
+    assert all(m["image_width"] is None and m["image_height"] is None for m in items[:-1])
+
+
 def test_prior_checkpoint_has_no_implied_origin():
     store = PipelineTelemetryStore()
     store.record_image_marker("alpha", node_id="store", ts_s=1, rel_path="evidence/a.jpg")
@@ -439,6 +540,7 @@ def test_prior_checkpoint_has_no_implied_origin():
     store.load_checkpoint_bytes(old)
     (marker,) = store.list_image_markers("alpha")
     assert marker["rel_path"] == "evidence/a.jpg" and "camera_id" not in marker
+    assert "image_width" not in marker and "image_height" not in marker
 
 
 def test_new_generations_do_not_merge_reused_event_ids_across_restarts(client):

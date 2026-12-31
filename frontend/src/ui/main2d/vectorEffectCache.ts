@@ -1,3 +1,4 @@
+import { renderSnapshot, waitForRenderTask } from "./prepareCapture";
 import { fetchToposync } from "@toposync/plugin-api";
 import { fileExists } from "./renderFileExists";
 import { createAbortError, throwIfAborted, InflightRenders } from "./inflight";
@@ -119,7 +120,7 @@ function hideNonLightRenderables(object: THREE.Object3D): void {
   });
 }
 
-function createInstances(args: {
+async function createInstances(args: {
   scene: THREE.Scene;
   camera: THREE.Camera;
   renderer: THREE.WebGLRenderer;
@@ -129,10 +130,15 @@ function createInstances(args: {
   compositionId: string;
   hideElementIds?: Set<string>;
   signal?: AbortSignal;
-}): Array<{ element: CompositionElement; instance: Element3DInstance }> {
+}): Promise<Array<{ element: CompositionElement; instance: Element3DInstance }>> {
   const out: Array<{ element: CompositionElement; instance: Element3DInstance }> = [];
   try {
+    let deadline = performance.now() + 8;
     for (const element of args.elements) {
+      if (performance.now() >= deadline) {
+        await waitForRenderTask(0, args.signal);
+        deadline = performance.now() + 8;
+      }
       throwIfAborted(args.signal);
       const def = args.elementTypesById[element.type];
       if (!def?.create3D) continue;
@@ -177,49 +183,6 @@ function disposeInstances(scene: THREE.Scene, instances: Array<{ instance: Eleme
     } catch {
       // ignore
     }
-  }
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  throwIfAborted(signal);
-  return new Promise((resolve, reject) => {
-    let timeoutId: number | null = null;
-    let handleAbort: () => void = () => undefined;
-    const cleanup = () => {
-      if (timeoutId != null) window.clearTimeout(timeoutId);
-      signal?.removeEventListener("abort", handleAbort);
-    };
-    handleAbort = () => {
-      cleanup();
-      reject(createAbortError());
-    };
-    timeoutId = window.setTimeout(() => {
-      cleanup();
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", handleAbort, { once: true });
-  });
-}
-
-async function warmupCapture(
-  renderer: THREE.WebGLRenderer,
-  scene: THREE.Scene,
-  camera: THREE.Camera,
-  instances: Array<{ instance: Element3DInstance }>,
-  options: { warmupSeconds: number; maxWaitMs: number; stepMs: number },
-  signal?: AbortSignal,
-): Promise<void> {
-  const started = performance.now();
-  let simulated = 0;
-  while (true) {
-    throwIfAborted(signal);
-    const dt = Math.min(0.05, options.stepMs / 1000);
-    for (const entry of instances) entry.instance.tick?.(dt);
-    renderer.render(scene, camera);
-    throwIfAborted(signal);
-    simulated += dt;
-    if (simulated >= options.warmupSeconds || performance.now() - started >= options.maxWaitMs) return;
-    await sleep(options.stepMs, signal);
   }
 }
 
@@ -514,7 +477,7 @@ async function captureEffectOverlay(args: {
     addDefaultLights(scene);
     const elements = targetElement ? [...args.environmentElements, targetElement] : args.environmentElements;
     const hideIds = args.target.hideNonLightRenderables && targetElement ? new Set([targetElement.id]) : undefined;
-    const instances = createInstances({
+    const instances = await createInstances({
       scene,
       camera,
       renderer,
@@ -543,14 +506,12 @@ async function captureEffectOverlay(args: {
       }
       for (const light of targetLights.slice(budget - environmentLights.length)) light.castShadow = false;
 
-      await warmupCapture(renderer, scene, camera, instances, {
+      await renderSnapshot(renderer, scene, camera, instances, {
         warmupSeconds: args.target.warmupSeconds ?? 0.35,
         maxWaitMs: 5000,
         stepMs: 50,
       }, args.signal);
-      throwIfAborted(args.signal);
-      renderer.render(scene, camera);
-      throwIfAborted(args.signal);
+
       return captureImageData(renderer, args.renderWidth, args.renderHeight);
     } finally {
       disposeInstances(scene, instances);

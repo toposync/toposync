@@ -312,7 +312,7 @@ def test_store_images_layers_share_pipeline_budget_and_cleanup_telemetry(tmp_pat
         )
 
         frame = np.full((48, 48, 3), 180, dtype=np.uint8)
-        crop = np.full((24, 24, 3), 90, dtype=np.uint8)
+        crop = np.full((24, 9, 3), 90, dtype=np.uint8)
         sequence = [
             {
                 "lifecycle": Lifecycle.UPDATE,
@@ -410,6 +410,7 @@ def test_store_images_layers_share_pipeline_budget_and_cleanup_telemetry(tmp_pat
             assert len(markers) == 1
             assert markers[0]["rel_path"] == crop_ref
             assert markers[0]["layer_label"] == "Recorte"
+            assert (markers[0]["image_width"], markers[0]["image_height"]) == (9, 24)
             assert int(markers[0]["size_bytes"]) > 0
             assert markers[0]["event_id"] == "event-camera-main-7"
             assert markers[0]["camera_id"] == "camera-main"
@@ -419,6 +420,25 @@ def test_store_images_layers_share_pipeline_budget_and_cleanup_telemetry(tmp_pat
             storage_manager.close()
 
     asyncio.run(scenario())
+
+
+def test_stored_image_size_honors_encoded_orientation_without_reencoding() -> None:
+    from io import BytesIO
+    from PIL import Image
+    from toposync.runtime.pipelines.operators_sinks import _encode_stored_image
+
+    buffer = BytesIO()
+    with Image.new("RGB", (20, 80)) as source:
+        exif = source.getexif()
+        exif[274] = 6
+        source.save(buffer, format="JPEG", exif=exif)
+    original = buffer.getvalue()
+    assert _encode_stored_image(original, fmt="png", jpeg_quality=80) == (
+        original, ".jpg", "image/jpeg", 80, 20
+    )
+    assert _encode_stored_image(b"unknown", fmt="png", jpeg_quality=80) == (
+        b"unknown", ".png", "image/png", None, None
+    )
 
 
 def test_store_images_saves_with_correct_color_channels(tmp_path: Path) -> None:
@@ -806,17 +826,20 @@ def test_throttle_after_store_images_preserves_notification_image_history(tmp_pa
         sequence = [
             {
                 "lifecycle": Lifecycle.OPEN,
-                "payload": {**common_payload, "frame_ts": 100.0},
+                "payload": {**common_payload, "frame_ts": 100.0,
+                            "world": {"x": 0, "z": 4, "composition_id": "floor"}},
                 "artifacts": artifacts,
             },
             {
                 "lifecycle": Lifecycle.UPDATE,
-                "payload": {**common_payload, "frame_ts": 101.0},
+                "payload": {**common_payload, "frame_ts": 101.0,
+                            "world": {"x": 1, "z": 4, "composition_id": "floor"}},
                 "artifacts": artifacts,
             },
             {
                 "lifecycle": Lifecycle.UPDATE,
-                "payload": {**common_payload, "frame_ts": 102.0},
+                "payload": {**common_payload, "frame_ts": 102.0,
+                            "world": {"x": 2, "z": 4, "composition_id": "floor"}},
                 "artifacts": artifacts,
             },
             {
@@ -891,6 +914,11 @@ def test_throttle_after_store_images_preserves_notification_image_history(tmp_pa
         main_images = stored_images.get("main")
         assert isinstance(main_images, list)
         assert len(main_images) == 3
+        assert [item["camera_id"] for item in main_images] == ["camera-main"] * 3
+        assert [item["world"] for item in main_images] == [
+            {"x": x, "z": 4, "composition_id": "floor"} for x in range(3)
+        ]
+        assert payload["access_scope"]["requires_composition_read"] is True
         assert all((files_dir / str(item.get("rel_path") or "")).is_file() for item in main_images)
 
     asyncio.run(scenario())

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.18.0 - 2026-12-31
+
+- Use camera events and tracked objects in general-purpose pipeline operators, and select representative frames for a scene or passage.
+- Show notifications, captures and metrics in home views, with faster loading, better accessibility and improved mobile navigation.
+- Preserve the source and aspect ratio of evidence images and avoid using stale frames.
+- Recover PTZ navigation after gaps in the video and distinguish an early veto from an uncertain departure.
+
+### Upgrade Notes
+
+- Back up the data directory before upgrading. Keep the existing port and `/data` mount for Docker Compose.
+- Update external Toposync instances and dedicated processing servers separately from the Home Assistant add-ons.
+
 ## 0.17.0 - 2026-12-27
 
 - Allow PTZ event profiles to aim at a detected subject in selected panorama areas and return to a verified guard preset. Existing profiles keep their current targeting policy.

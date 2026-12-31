@@ -9,6 +9,7 @@ First-party extension focused on camera integration for the global Pipelines run
 - Ground-plane calibration and projection mapping endpoints for camera/composition correspondence
 - Automatic fixed-zoom PTZ panorama capture, guided correspondences, independent camera checks and click-to-aim
 - Camera pipeline operators registry integration
+- [Camera event and object providers](docs/CAMERA_PROVIDERS.md) with optional video, mapping and activity history
 - Camera element/editor UI in the composition
 
 The old per-camera detections runtime (`/api/cameras/detections/*`, `cameras.tracking`, and `toposync_ext_cameras.processor_server`) is no longer part of this extension.

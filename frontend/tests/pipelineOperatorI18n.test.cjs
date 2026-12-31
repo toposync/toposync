@@ -67,3 +67,18 @@ test("all standard detection categories translate without changing saved values"
     assert.notEqual(i18n.t(`core.ui.pipelines.panels.yolo.category.${item.value}`), `core.ui.pipelines.panels.yolo.category.${item.value}`);
   }
 });
+
+test("provider operators show localized functions independently of the installed integration", () => {
+  for (const [id, english, portuguese] of [
+    ["camera.event_gate", "Activate on event", "Ativar por evento"],
+    ["camera.tracked_objects", "Receive tracked objects", "Receber objetos rastreados"],
+    ["camera.recording_reference", "Link recording", "Vincular gravação"],
+    ["vision.filter_size", "Filter by size", "Filtrar por tamanho"],
+    ["vision.tracked_object_activity", "Record object observation", "Registrar observação de objeto"],
+  ]) {
+    i18n.setLocale("en");
+    assert.equal(prettyOperatorName(id), english);
+    i18n.setLocale("pt-BR");
+    assert.equal(prettyOperatorName(id), portuguese);
+  }
+});

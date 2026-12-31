@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { Notification } from "@toposync/plugin-api";
-import { activityError, activityIdentifier, listActivityNotices, matchesActivityNotice, type ActivityNotice } from "../../util/activity";
+import { activityError, activityIdentifier, listActivity, listActivityNotices, matchesActivityNotice, matchesOccurrence, type ActivityNotice } from "../../util/activity";
 import { fetchAutomatic, getNotification } from "../../util/api";
 import type { AutomaticActivity, AutomaticIntent } from "../../util/automatic";
 import { i18n } from "../../util/i18n";
@@ -161,14 +161,20 @@ function NoticeSession({ intent, activity, place, startedAt, observing }: Props)
     </div>
     {shown && <button ref={heading} className="chipButton" type="button"
       onClick={back}>{t("activity.back")}</button>}
-    {history && <div hidden={!!detail}><NoticeHistory objectiveId={intent.id} place={place}
+    {history && <div hidden={!!detail}><ActivityHistory mode="notifications" objectiveId={intent.id} place={place}
       onOpen={(item, target) => { historySelection.current = target; setDetail(item); }} /></div>}
     {detail && <NoticeDetail item={detail} place={place} sources={activity?.sources}
       expectPhoto={detail === first ? intent.consequence.parameters.captures_enabled === true : undefined} />}
   </section>;
 }
 
-function NoticeHistory({ objectiveId, place, onOpen }: { objectiveId: string; place: string; onOpen: (item: ActivityNotice, target: HTMLButtonElement) => void }) {
+export function ActivityHistory({ mode, objectiveId, place, onOpen }: {
+  mode: "notifications" | "occurrences";
+  objectiveId: string;
+  place: string;
+  onOpen: (item: ActivityNotice, target: HTMLButtonElement) => void;
+}) {
+  const notifications = mode === "notifications";
   const { t, locale } = i18n.useI18n();
   const [items, setItems] = useState<ActivityNotice[]>([]);
   const [changed, setChanged] = useState(false);
@@ -185,30 +191,30 @@ function NoticeHistory({ objectiveId, place, onOpen }: { objectiveId: string; pl
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setError("");
-    void listActivityNotices(objectiveId, { before }, controller.signal).then(page => {
+    void listActivity(objectiveId, { before }, controller.signal, mode).then(page => {
       if (controller.signal.aborted) return;
-      const results = page.occurrences.filter(item => matchesActivityNotice(item, objectiveId));
+      const results = page.occurrences.filter(item => notifications ? matchesActivityNotice(item, objectiveId) : matchesOccurrence(item, objectiveId));
       setItems(previous => before ? [...previous, ...results] : results);
       setNext(page.next_cursor);
     }).catch(error => {
       if (!controller.signal.aborted) setError(activityError(error));
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [objectiveId, before, refresh]);
+  }, [objectiveId, before, refresh, mode, notifications]);
   return <div className="automaticNoticeHistory">
-    <h4>{t("activity.selectedHistory", { place })}</h4>
-    {changed && <p role="status">{t("activity.historyChanged")}</p>}
+    <h4>{t(notifications ? "activity.selectedHistory" : "activity.occurrences.selectedHistory", { place })}</h4>
+    {changed && <p role="status">{t(notifications ? "activity.historyChanged" : "activity.occurrences.historyChanged")}</p>}
     {items.map(item => <div className="activityActions" key={item.id} data-occurrence-id={item.id}
       data-notification-id={item.in_app_notification_id}>
       <span id={`notice-time-${item.id}`}>{activityDate(locale, item.created_at)} · {activityState(t, item)}</span>
-      {item.in_app_notification_id ? <button className="chipButton" type="button" aria-describedby={`notice-time-${item.id}`}
-        onClick={event => onOpen(item, event.currentTarget)}>{t("activity.openNotice")}</button>
+      {!notifications || item.in_app_notification_id ? <button className="chipButton" type="button" aria-describedby={`notice-time-${item.id}`}
+        onClick={event => onOpen(item, event.currentTarget)}>{t(notifications ? "activity.openNotice" : "activity.occurrences.openNotice")}</button>
         : <span>{t("activity.pending")}</span>}
     </div>)}
     {loading ? <p role="status">{t("activity.loading")}</p> : error ? <p role="alert">{t(`activity.${error}`)}</p> :
-      !items.length && <p role="status">{t("activity.noHistory")}</p>}
+      !items.length && <p role="status">{t(notifications ? "activity.noHistory" : "activity.occurrences.noHistory")}</p>}
     <div className="activityActions">
-      {next && !error && <button className="chipButton" type="button" disabled={loading} onClick={() => setBefore(next)}>{t("activity.more")}</button>}
+      {next && !error && <button className="chipButton" type="button" disabled={loading} onClick={() => setBefore(next)}>{t(notifications ? "activity.more" : "activity.occurrences.more")}</button>}
       <button className="chipButton" type="button" disabled={loading} onClick={() => { setChanged(false); setBefore(undefined); setRefresh(value => value + 1); }}>{t("activity.refresh")}</button>
     </div>
   </div>;

@@ -15,7 +15,10 @@ from urllib.parse import quote
 from ..commit import wait_for_completion
 from .access import ReadFilter
 from .events import EventBroadcaster
-from .occurrences import Contribution, Enrichment, OccurrenceStore, OccurrenceChange, OccurrenceExpirationFailed, OccurrenceReference, Scope
+from .occurrences import (
+    Contribution, Enrichment, OccurrenceChange, OccurrenceConflict, OccurrenceExpirationFailed, OccurrenceReference,
+    OccurrenceStore, Scope,
+)
 from .store import NotificationRecord, NotificationStore
 
 
@@ -85,6 +88,19 @@ class NotificationsRuntime:
             token = uuid.uuid4().hex
             self._occurrence_recorders[token] = key
             return token
+
+    async def visit_cursor(self, *, objective_id: str, kind: str, scope: Scope, episode_id: str, member_id: str,
+                           participant_id: str, category: str, clock_domain: str) -> dict | None:
+        scope = Scope.model_validate(scope)
+        key = (objective_id, kind, scope.model_dump_json())
+        async with self._occurrence_recorder_lock:
+            if key not in self._occurrence_recorders.values():
+                raise OccurrenceConflict("occurrence_recorder_unavailable")
+            return await asyncio.to_thread(
+                self.occurrences.visit_cursor, objective_id=objective_id, kind=kind, scope=scope,
+                episode_id=episode_id, member_id=member_id, participant_id=participant_id,
+                category=category, clock_domain=clock_domain,
+            )
 
     async def unregister_occurrence_recorder(self, *, token: str) -> None:
         async with self._occurrence_recorder_lock:

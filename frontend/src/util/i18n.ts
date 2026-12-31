@@ -1387,6 +1387,9 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.operator_description.vision.activity_evidence": "Link observations to an activity.",
     "core.ui.pipelines.operator_name.core.record_occurrence": "Record activity",
     "core.ui.pipelines.operator_description.core.record_occurrence": "Retain activity and selected images locally.",
+    "core.ui.pipelines.operator_name.camera.event_gate": "Activate on event",
+    "core.ui.pipelines.operator_name.camera.tracked_objects": "Receive tracked objects",
+    "core.ui.pipelines.operator_name.camera.recording_reference": "Link recording",
     "core.ui.pipelines.operator_name.camera.source": "Use camera",
     "core.ui.pipelines.operator_name.core.schedule_gate": "Limit by schedule",
     "core.ui.pipelines.operator_name.camera.onvif_state_gate": "ONVIF condition",
@@ -1412,6 +1415,8 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.operator_name.vision.group_events": "Group events",
     "core.ui.pipelines.operator_name.vision.spatial_relation_event": "Confirm nearby objects",
     "core.ui.pipelines.operator_name.vision.classify_image": "Classify scene",
+    "core.ui.pipelines.operator_name.vision.tracked_object_activity": "Record object observation",
+    "core.ui.pipelines.operator_name.vision.filter_size": "Filter by size",
     "core.ui.pipelines.operator_name.vision.detect": "Detect objects",
     "core.ui.pipelines.recipe_name.vision.observe_human_motion": "Observe pose and gestures",
     "core.ui.pipelines.recipe_description.vision.observe_human_motion": "Observe gestures by person and hand. Joint recording and live images are optional.",
@@ -1532,6 +1537,9 @@ const translationsByLocale: Record<Locale, Translations> = {
       "Opens downstream capture only while a live stream has viewers or active heartbeat leases.",
     "core.ui.pipelines.operator_description.vision.synthetic_detection_source":
       "Generates deterministic demo frames with synthetic detections for tests, onboarding, and smoke checks.",
+    "core.ui.pipelines.operator_description.camera.event_gate": "Controls processing according to signals from an integration.",
+    "core.ui.pipelines.operator_description.camera.tracked_objects": "Receives object tracks with their original timestamps and bounding boxes.",
+    "core.ui.pipelines.operator_description.camera.recording_reference": "Links the observation to a recording stored by the provider.",
     "core.ui.pipelines.operator_description.camera.source": "Reads frames from the selected camera or from an RTSP source.",
     "core.ui.pipelines.operator_description.core.schedule_gate": "Keeps the flow active only on the selected days and times.",
     "core.ui.pipelines.operator_description.camera.onvif_state_gate":
@@ -1576,6 +1584,8 @@ const translationsByLocale: Record<Locale, Translations> = {
       "Confirms a persistent spatial relation between required categories and emits its own finite event lifecycle.",
     "core.ui.pipelines.operator_description.vision.classify_image":
       "Classifies the full image with semantic labels and attaches the results to the flow.",
+    "core.ui.pipelines.operator_description.vision.tracked_object_activity": "Converts an object track into an activity observation.",
+    "core.ui.pipelines.operator_description.vision.filter_size": "Filters bounding boxes by side length in pixels.",
     "core.ui.pipelines.operator_description.vision.detect":
       "Finds objects such as people, cars, and animals, and can annotate, filter, or create events.",
     "core.ui.pipelines.recipe_description.vision.detect_objects":
@@ -4417,6 +4427,9 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.operator_description.vision.activity_evidence": "Vincula observações a uma atividade.",
     "core.ui.pipelines.operator_name.core.record_occurrence": "Registrar atividade",
     "core.ui.pipelines.operator_description.core.record_occurrence": "Guarda a atividade e as imagens selecionadas localmente.",
+    "core.ui.pipelines.operator_name.camera.event_gate": "Ativar por evento",
+    "core.ui.pipelines.operator_name.camera.tracked_objects": "Receber objetos rastreados",
+    "core.ui.pipelines.operator_name.camera.recording_reference": "Vincular gravação",
     "core.ui.pipelines.operator_name.camera.source": "Usar câmera",
     "core.ui.pipelines.operator_name.core.schedule_gate": "Limitar por horário",
     "core.ui.pipelines.operator_name.camera.onvif_state_gate": "Condição ONVIF",
@@ -4442,6 +4455,8 @@ const translationsByLocale: Record<Locale, Translations> = {
     "core.ui.pipelines.operator_name.vision.group_events": "Agrupar eventos",
     "core.ui.pipelines.operator_name.vision.spatial_relation_event": "Confirmar objetos próximos",
     "core.ui.pipelines.operator_name.vision.classify_image": "Classificar cena",
+    "core.ui.pipelines.operator_name.vision.tracked_object_activity": "Registrar observação de objeto",
+    "core.ui.pipelines.operator_name.vision.filter_size": "Filtrar por tamanho",
     "core.ui.pipelines.operator_name.vision.detect": "Detectar objetos",
     "core.ui.pipelines.recipe_name.vision.observe_human_motion": "Observar pose e gestos",
     "core.ui.pipelines.recipe_description.vision.observe_human_motion": "Observe gestos por pessoa e mão. O registro de articulações e a imagem ao vivo são opcionais.",
@@ -4562,6 +4577,9 @@ const translationsByLocale: Record<Locale, Translations> = {
       "Abre a captura adiante apenas enquanto uma transmissão tem espectadores ou leases de heartbeat ativos.",
     "core.ui.pipelines.operator_description.vision.synthetic_detection_source":
       "Gera frames de demonstração determinísticos com detecções sintéticas para testes, onboarding e smoke checks.",
+    "core.ui.pipelines.operator_description.camera.event_gate": "Controla o processamento conforme os sinais de uma integração.",
+    "core.ui.pipelines.operator_description.camera.tracked_objects": "Recebe objetos rastreados com os horários e as caixas da origem.",
+    "core.ui.pipelines.operator_description.camera.recording_reference": "Vincula a observação à gravação mantida pela origem.",
     "core.ui.pipelines.operator_description.camera.source": "Lê frames da câmera selecionada ou de uma fonte RTSP.",
     "core.ui.pipelines.operator_description.core.schedule_gate": "Deixa o fluxo ativo apenas nos dias e horários escolhidos.",
     "core.ui.pipelines.operator_description.camera.onvif_state_gate":
@@ -4606,6 +4624,8 @@ const translationsByLocale: Record<Locale, Translations> = {
       "Confirma uma relação espacial persistente entre categorias exigidas e emite seu próprio ciclo de evento finito.",
     "core.ui.pipelines.operator_description.vision.classify_image":
       "Classifica a imagem inteira com rótulos semânticos e anexa os resultados ao fluxo.",
+    "core.ui.pipelines.operator_description.vision.tracked_object_activity": "Converte um objeto rastreado em uma observação de atividade.",
+    "core.ui.pipelines.operator_description.vision.filter_size": "Filtra caixas pelas medidas dos lados em pixels.",
     "core.ui.pipelines.operator_description.vision.detect":
       "Encontra objetos como pessoas, carros e animais, podendo anotar, filtrar ou criar eventos.",
     "core.ui.pipelines.recipe_description.vision.detect_objects":

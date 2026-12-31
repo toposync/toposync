@@ -626,6 +626,14 @@ export function readCameraSources(value: unknown): CameraSourceConfig[] {
 export function normalizeCameraSourcesForUi(sources: CameraSourceConfig[]): CameraSourceConfig[] {
   let defaultSeen = false;
   return sources.map((source, index) => {
+    if (source.kind === "data" || source.origin.type === "data") {
+      const metadata = { ...source.metadata };
+      delete metadata.transmit;
+      return {
+        ...source, kind: "data", role: "custom", is_default: false, metadata,
+        origin: { type: "data", rtsp_url: "" }, video: {}, ingest: { mode: "direct", host_server_id: "local" },
+      };
+    }
     const isDefault = source.kind === "video" && source.enabled && source.is_default && !defaultSeen;
     if (isDefault) defaultSeen = true;
     return {
@@ -635,7 +643,7 @@ export function normalizeCameraSourcesForUi(sources: CameraSourceConfig[]): Came
   });
 }
 
-function normalizeCameraSourcesForSave(sources: CameraSourceConfig[]): CameraSourceConfig[] {
+export function normalizeCameraSourcesForSave(sources: CameraSourceConfig[]): CameraSourceConfig[] {
   const normalized = normalizeCameraSourcesForUi(sources);
   const hasDefault = normalized.some((source) => source.kind === "video" && source.enabled && source.is_default);
   if (hasDefault) return normalized;
@@ -651,7 +659,9 @@ function normalizeCameraSourcesForSave(sources: CameraSourceConfig[]): CameraSou
 
 export function normalizeSourceOrigin(value: unknown): CameraSourceOriginConfig {
   const record = readRecord(value);
-  const type = readString(record.type).trim().toLowerCase() === "onvif_profile" ? "onvif_profile" : "rtsp";
+  const origin = readString(record.type).trim().toLowerCase();
+  if (origin === "data") return { type: "data", rtsp_url: "", metadata: readRecord(record.metadata) };
+  const type = origin === "onvif_profile" ? "onvif_profile" : "rtsp";
   return {
     type,
     rtsp_url: readString(record.rtsp_url).trim(),

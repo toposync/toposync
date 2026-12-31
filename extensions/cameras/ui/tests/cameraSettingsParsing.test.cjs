@@ -37,3 +37,20 @@ test('source display removes credentials and query without accepting unsafe sche
   assert.equal(context.exports.sourceAddressForDisplay('not a URL'), '');
   assert.equal(context.exports.sourceAddressForDisplay('javascript:alert(1)'), '');
 });
+
+test("a data source survives editing and adding a video without becoming a stream", () => {
+  const sources = [{ id: "events", name: "Observations", kind: "data", role: "custom", origin: { type: "data" },
+    view_id: "porch", ingest: { mode: "direct" }, enabled: true }];
+  const parsed = parseCameras({ devices: [{ id: "front", name: "Front", sources }] });
+  let saved = serializeCameras(parsed).devices[0];
+  assert.equal(saved.sources[0].kind, "data");
+  assert.equal(saved.sources[0].origin.type, "data");
+  assert.equal(saved.sources[0].origin.rtsp_url, "");
+  assert.equal(saved.sources[0].is_default, false);
+  assert.equal(saved.sources[0].ingest.mode, "direct");
+  parsed[0].sources.push(context.exports.createDefaultCameraSource(1, { id: "main" }));
+  saved = serializeCameras(parsed).devices[0];
+  assert.equal(saved.sources[0].is_default, false);
+  assert.equal(saved.sources[0].view_id, "porch");
+  assert.equal(saved.sources[1].is_default, true);
+});

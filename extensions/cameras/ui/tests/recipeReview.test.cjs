@@ -61,3 +61,34 @@ test("the actual detector supplies area choices and unknown labels render as tex
   delete source.classes;
   assert.equal(read().length, 0);
 });
+
+test("review covers provider tracking, optional recording and local detection triggered by a signal", () => {
+  const { createCameraRecipeReview } = context.exports;
+  const panel = createCameraRecipeReview({ useI18n: () => ({ locale: "pt-BR" }) });
+  const node = (operator, config = {}) => ({ id: operator, operator, config });
+  const source = { camera_id: "one", source_id: "main", provider_id: "provider" };
+  const recorder = node("core.record_occurrence", { notice: "none" });
+  const tracking = { nodes: [
+    node("camera.tracked_objects", { ...source, classes: ["person", "cat", "dog"] }),
+    node("vision.tracked_object_activity"), node("camera.recording_reference"), recorder,
+  ] };
+  assert.equal(panel.supports(tracking), true);
+  assert.equal(panel.supports({ nodes: [tracking.nodes[0], recorder] }), false);
+  const html = renderToStaticMarkup(panel.render(tracking));
+  assert.match(html, /sem captura de vídeo/);
+  assert.match(html, /gato/);
+  assert.match(html, /gravação da origem/);
+  assert.doesNotMatch(html, /Prioridade do aviso|undefined|NaN/);
+  const local = { nodes: [
+    node("camera.event_gate", { ...source, signals: ["motion"], match: "any", fail_open: true }),
+    node("camera.source", source), node("vision.detect", { categories: ["cat"] }),
+    node("vision.filter_size", { min_long_px: 30, min_short_px: 10 }), node("camera.camera_mapping"),
+    node("vision.track"), node("camera.frame_occurrence"), node("vision.activity_evidence"), recorder,
+  ] };
+  assert.equal(panel.supports(local), true);
+  const review = renderToStaticMarkup(panel.render(local));
+  assert.match(review, /motion/);
+  assert.match(review, /30 px · 10 px/);
+  assert.match(review, /mesmo se o sinal ficar indisponível/);
+  assert.doesNotMatch(review, /Rastreamento na origem|undefined|NaN/);
+});

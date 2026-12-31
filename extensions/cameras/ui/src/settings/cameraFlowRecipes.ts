@@ -1,4 +1,4 @@
-import type { CameraContextComposition, CameraPipelinePreset, CameraPipelinesResponse, CameraPipelineSummary } from "../types";
+import type { CameraSourceConfig, CameraContextComposition, CameraPipelinePreset, CameraPipelinesResponse, CameraPipelineSummary } from "../types";
 
 type Label = [string, string];
 
@@ -27,6 +27,20 @@ export const CAMERA_PIPELINE_PRESET_CARDS: RecipeCard[] = [
     title: ["Detecção simples de pessoas", "Simple people detection"],
     purpose: ["Teste a detecção de pessoas só com o vídeo da câmera.", "Try detecting people using just the camera video."],
     tags: [["Teste fácil", "Easy test"], ["Sem mapeamento", "No mapping"]],
+  },
+  {
+    preset: "external_objects",
+    title: ["Objetos rastreados na origem", "Objects tracked by a provider"],
+    purpose: ["Registre pessoas, pets e outras classes com as caixas e os horários da integração.",
+      "Record people, pets and other classes with timestamps and bounding boxes from an integration."],
+    tags: [["Sem captura de vídeo", "No video capture"], ["Mapa opcional", "Optional map"]],
+  },
+  {
+    preset: "event_detection",
+    title: ["Detecção local por evento", "Event-triggered local detection"],
+    purpose: ["Analise o vídeo quando uma integração indicar movimento ou outro sinal.",
+      "Analyze video when an integration reports motion or another signal."],
+    tags: [["Requer vídeo", "Requires video"], ["Mapa opcional", "Optional map"]],
   },
   {
     preset: "area_presence", requirement: "area", observation: true,
@@ -89,6 +103,11 @@ export const CAMERA_PIPELINE_PRESET_CARDS: RecipeCard[] = [
     tags: [["Em avaliação", "Under evaluation"], mappedArea],
   },
 ];
+
+export function recipeSources(sources: CameraSourceConfig[], preset: CameraPipelinePreset | null) {
+  return sources.filter(source => source.enabled && (source.kind === "video" ||
+    (preset === "external_objects" && source.kind === "data")));
+}
 
 export function visibleCameraPipelines(response: CameraPipelinesResponse | null): CameraPipelineSummary[] {
   const flows = new Map<string, CameraPipelineSummary>();

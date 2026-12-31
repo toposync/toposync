@@ -68,6 +68,7 @@ export function cameraChecklist(text: CameraText, facts: CameraFacts) {
   const denied = badge(text("Sem acesso", "Access restricted"));
   const save = badge(text("Salvar câmera", "Save camera"));
   const videos = camera.sources.filter(item => item.kind === "video" && item.enabled);
+  const dataOnly = !videos.length && camera.sources.some(item => item.kind === "data" && item.enabled);
   const source = primaryVideo(camera);
   const available = Boolean(camera.enabled && source && validSource(source));
   const mapped = new Set(contexts?.compositions?.filter(space => space.camera_elements?.some(item =>
@@ -89,8 +90,9 @@ export function cameraChecklist(text: CameraText, facts: CameraFacts) {
       : (facts.sourceStatus === "unauthorized" || facts.testStage === "access") ? badge(text("Revisar acesso", "Check access"), "error")
       : badge(text("Configurada", "Configured"), "ok"),
     sources: !camera.sources.length ? badge(text("Adicionar fonte", "Add source"), "pending")
-      : !videos.length ? badge(text("Ativar fonte", "Enable source"), "pending")
       : !camera.enabled ? badge(text("Câmera desativada", "Camera disabled"))
+      : dataOnly ? badge(text("Dados da integração", "Integration data"), "ok")
+      : !videos.length ? badge(text("Ativar fonte", "Enable source"), "pending")
       : !available || badVideo || ["stale", "error", "unreachable", "unauthorized"].includes(facts.sourceStatus ?? "")
         ? badge(text("Verificar vídeo", "Check video"), "error")
       : facts.publicationError ? badge(text("Ver transmissão", "Check streaming"), "error")

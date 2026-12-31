@@ -1,4 +1,4 @@
-import { resolveToposyncUrl, type Notification } from "@toposync/plugin-api";
+import { resolveToposyncUrl, type CompositionElement, type Notification } from "@toposync/plugin-api";
 import { requestJson } from "./api";
 
 export type ActivityEvidence = {
@@ -6,6 +6,8 @@ export type ActivityEvidence = {
   observed_at: number; clock_domain: string; gap: boolean;
   position: [number, number] | null; coordinate_reference: string | null;
   mapping_revision: string | null; position_error_metres: number | null;
+  image_box?: { width: number; height: number; box: [number, number, number, number] };
+  image_box_reason?: "missing_box" | "invalid_box" | "missing_dimensions";
 };
 export type ActivityParticipant = {
   id: string; category: string;
@@ -28,7 +30,12 @@ type NoticePage = { occurrences: ActivityNotice[]; next_cursor: string | null };
 type NoticeQuery = { since: number; before?: never } | { since?: never; before?: string };
 
 export function listActivityNotices(objectiveId: string, query: NoticeQuery, signal: AbortSignal): Promise<NoticePage> {
-  const params = new URLSearchParams({ objective_id: objectiveId, in_app_only: "true" });
+  return listActivity(objectiveId, query, signal, "notifications");
+}
+
+export function listActivity(objectiveId: string, query: NoticeQuery, signal: AbortSignal,
+  mode: "notifications" | "occurrences"): Promise<NoticePage> {
+  const params = new URLSearchParams({ objective_id: objectiveId, in_app_only: String(mode === "notifications") });
   if (query.since !== undefined) {
     params.set("created_after", String(query.since));
     params.set("order", "oldest");
@@ -41,8 +48,11 @@ export function listActivityNotices(objectiveId: string, query: NoticeQuery, sig
 }
 
 export function matchesActivityNotice(item: ActivityNotice, objectiveId: string, since = 0): boolean {
-  return item.objective_id === objectiveId && item.show_in_app === true &&
-    item.created_at >= since && /^[a-f0-9]{64}$/.test(item.id);
+  return matchesOccurrence(item, objectiveId) && item.show_in_app === true && item.created_at >= since;
+}
+
+export function matchesOccurrence(item: ActivityNotice, objectiveId: string): boolean {
+  return item.objective_id === objectiveId && /^[a-f0-9]{64}$/.test(item.id);
 }
 export function getActivityImages(identifier: string, after: number, signal: AbortSignal): Promise<ActivityImagePage> {
   return requestJson(activityUrl(identifier, `/images?after=${after}&limit=60`), { signal, cache: "no-store" }, "Images unavailable");
@@ -82,6 +92,18 @@ export function activityIdentifier(notification: Notification): string | null {
 export function activityUrl(identifier: string, suffix = ""): string {
   return resolveToposyncUrl(`/api/activity/${encodeURIComponent(identifier)}${suffix}`);
 }
+export type ActivityMap = {
+  composition_id: string;
+  map_revision: string;
+  elements: CompositionElement[];
+  position: [number, number];
+};
+
+export function getActivityMap(identifier: string, evidenceId: string, signal: AbortSignal): Promise<ActivityMap> {
+  const url = activityUrl(identifier, `/evidence/${encodeURIComponent(evidenceId)}/map`);
+  return requestJson(url, { signal, cache: "no-store" }, "Activity map unavailable");
+}
+
 export async function getActivity(identifier: string, signal: AbortSignal): Promise<ActivityDetail> {
   // A live event can advance between the two authorization checks on a read.
   // Fetch a fresh, fully authorized snapshot. Never retry writes or access failures.

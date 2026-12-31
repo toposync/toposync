@@ -188,6 +188,8 @@ export type NotificationDetailPanel = {
   id: string;
   supports: (notification: Notification) => boolean;
   render: (notification: Notification) => import("react").ReactNode;
+  /** Adds details to an authorized occurrence opened without a notification. */
+  renderOccurrence?: (occurrenceId: string) => import("react").ReactNode;
   /** Passive content only: the host card already owns its button. */
   renderSummary?: (notification: Notification) => import("react").ReactNode;
 };

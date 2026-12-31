@@ -422,3 +422,41 @@ def test_activity_storage_failure_is_distinct_and_recovers_only_after_maintenanc
     assert client.get("/api/activity").status_code == 503
     client.portal.call(history.expire_occurrences)
     assert client.get("/api/activity").json()["maintenance_error"] is None
+
+
+def test_evidence_map_requires_same_composition_revision_and_current_access(activity, monkeypatch):
+    from fastapi import HTTPException
+    from toposync.runtime.config_store import composition_revision
+
+    client, _ = activity
+    state = client.app.state
+    composition = client.portal.call(partial(state.config_store.create_composition, name="Courtyard"))
+    revision = composition_revision(composition)
+    observation = contribution("point", episode_id="mapped", coordinate_reference=composition.id,
+                               mapping_revision=revision)
+    document = client.portal.call(partial(state.notifications.record_occurrence, observation, retention_seconds=60))
+    path = f"/api/activity/{document['id']}/evidence"
+    assert client.get(path + "/other/map").status_code == 404
+    mapped = client.get(path + "/point/map")
+    assert mapped.status_code == 200, mapped.text
+    assert mapped.headers["cache-control"] == "private, no-store"
+    assert mapped.json() == {"composition_id": composition.id, "map_revision": revision, "elements": [],
+                             "position": [1.0, 2.0]}
+    original = state.auth.authorize
+    checks = 0
+
+    def revoke(**kwargs):
+        nonlocal checks
+        if kwargs["action"] == "core:compositions:read":
+            checks += 1
+            if checks == 2:
+                raise HTTPException(403, "Access revoked")
+        return original(**kwargs)
+
+    with monkeypatch.context() as restriction:
+        restriction.setattr(state.auth, "authorize", revoke)
+        assert client.get(path + "/point/map").status_code == 403
+    client.portal.call(partial(state.config_store.rename_composition, composition.id, name="Changed"))
+    assert client.get(path + "/point/map").status_code == 409
+    client.portal.call(state.config_store.delete_composition, composition.id)
+    assert client.get(path + "/point/map").status_code == 404

@@ -98,3 +98,11 @@ test("an internal producer or an enabled flow is not evidence of observed execut
   assert.equal(label([observed, { enabled: true, activation_blocked: true }]), "Revisar fluxos");
   assert.equal(label([{ ...observed, execution: { state: "interrupted" } }]), "Revisar fluxos");
 });
+
+test("an enabled integration source supports flows without asking for video capture", () => {
+  const metadata = { ...camera, sources: [{ id: "data", kind: "data", enabled: true, origin: { type: "data" } }] };
+  assert.equal(primaryVideo(metadata), undefined);
+  const result = state({ camera: metadata, panorama: null });
+  assert.equal(result.badges.sources.label, "Dados da integração");
+  assert.equal(result.next, "pipelines");
+});

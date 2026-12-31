@@ -84,7 +84,7 @@ class CameraSourceIngestSettings(BaseModel):
 class CameraSourceOrigin(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["onvif_profile", "rtsp"] = "rtsp"
+    type: Literal["onvif_profile", "rtsp", "data"] = "rtsp"
     rtsp_url: str = ""
     stream_username: str = ""
     stream_password: str = ""
@@ -97,6 +97,8 @@ class CameraSourceOrigin(BaseModel):
     @classmethod
     def _normalize_type(cls, value: Any) -> str:
         text = str(value or "").strip().lower()
+        if text == "data":
+            return "data"
         return "onvif_profile" if text in {"onvif", "onvif_profile", "profile"} else "rtsp"
 
     @field_validator("rtsp_url", "stream_username", "stream_password", mode="before")
@@ -174,6 +176,15 @@ class CameraSourceSettings(BaseModel):
             self.name = self.id
         if not self.view_id:
             self.view_id = self.id
+        if self.kind == "data" or self.origin.type == "data":
+            # Older forms could serialize a data source with the RTSP defaults.
+            self.kind = "data"
+            self.role = "custom"
+            self.is_default = False
+            self.origin = CameraSourceOrigin(type="data")
+            self.video = CameraSourceVideoSettings()
+            self.ingest = CameraSourceIngestSettings(mode="direct")
+            self.metadata.pop("transmit", None)
         return self
 
 
@@ -420,19 +431,25 @@ def camera_source_has_ptz(source: Any) -> bool:
     operator marks the concrete source profile as PTZ-capable.
     """
 
-    return get_camera_source_origin(source).get("has_ptz") is True
-
-
-def get_camera_source_origin_type(source: Any) -> Literal["onvif_profile", "rtsp"]:
-    origin = get_camera_source_origin(source)
     return (
-        "onvif_profile"
-        if str(origin.get("type") or "").strip().lower() == "onvif_profile"
-        else "rtsp"
+        isinstance(source, dict)
+        and source.get("kind", "video") == "video"
+        and get_camera_source_origin_type(source) != "data"
+        and get_camera_source_origin(source).get("has_ptz") is True
     )
 
 
+def get_camera_source_origin_type(source: Any) -> Literal["onvif_profile", "rtsp", "data"]:
+    origin = get_camera_source_origin(source)
+    origin_type = str(origin.get("type") or "").strip().lower()
+    if origin_type == "data" or (isinstance(source, dict) and source.get("kind") == "data"):
+        return "data"
+    return "onvif_profile" if origin_type == "onvif_profile" else "rtsp"
+
+
 def get_camera_source_credentials(device: Any, source: Any) -> tuple[str, str]:
+    if get_camera_source_origin_type(source) == "data":
+        return "", ""
     origin = get_camera_source_origin(source)
     username = str(origin.get("stream_username") or "").strip()
     password = str(origin.get("stream_password") or "").strip()

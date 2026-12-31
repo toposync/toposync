@@ -23,6 +23,7 @@ import {
   createDefaultCameraSource,
   createUniqueId,
   parseCameras,
+  normalizeCameraSourcesForSave,
   readCameraIngestConfig,
   sourceAddressForDisplay,
   serializeCameras,
@@ -149,6 +150,7 @@ function sourceRoleLabel(role: string, t: TranslateFn): string {
 }
 
 function sourceOriginLabel(source: CameraSourceConfig, t: TranslateFn): string {
+  if (source.kind === "data") return t("ext.cameras.settings.sources.origin.data");
   if (source.origin.type === "onvif_profile") {
     return source.origin.profile_name?.trim()
       ? `ONVIF: ${source.origin.profile_name}`
@@ -326,8 +328,7 @@ function mergeOnvifSources(existing: CameraSourceConfig[], profiles: OnvifProfil
     identifiers.add(id);
     merged.push({ ...source, id, is_default: merged.length === 0 });
   }
-  const hasDefault = merged.some((source) => source.enabled && source.kind === "video" && source.is_default);
-  return merged.map((source, index) => ({ ...source, is_default: hasDefault ? source.is_default : index === 0 }));
+  return normalizeCameraSourcesForSave(merged);
 }
 
 function RelayProfileSelector({ camera, source, t, onChange }: {
@@ -645,12 +646,12 @@ function CamerasSettingsPanelContent({
   const guidedDiscovery = Boolean(activeCamera?.onvif?.device_id);
   const inspectionIssue = inspectResult?.warnings?.length
     ? videoFailure(new Error(inspectResult.warnings.join(" ")), "connection") : null;
-  const activeSourceId =
-    (activeCamera ? activeSourceByCamera[activeCamera.id] : "") ||
-    activeCamera?.sources.find((source) => source.is_default)?.id ||
-    activeCamera?.sources[0]?.id ||
-    "";
-  const activeSource = activeCamera?.sources.find((source) => source.id === activeSourceId) ?? activeCamera?.sources[0] ?? null;
+  const selectedSource = activeCamera?.sources.find(source => source.id === activeSourceByCamera[activeCamera.id]);
+  const mainSource = activeCamera?.sources.find(source => source.is_default);
+  const activeSource = page === "general" && selectedSource?.kind === "data"
+    ? mainSource ?? activeCamera?.sources.find(source => source.kind === "video") ?? selectedSource
+    : selectedSource ?? mainSource ?? activeCamera?.sources[0] ?? null;
+  const activeSourceId = activeSource?.id ?? "";
   const savedCamera = savedCameras.find(camera => camera.id === activeCameraId);
   useEffect(() => {
     if (savedCamera && pendingDraft.current?.id === savedCamera.id) pendingDraft.current = null;
@@ -978,7 +979,7 @@ function CamerasSettingsPanelContent({
       id: "rtsp_" + position,
       name: "RTSP",
       role: "custom",
-      is_default: camera.sources.length === 0,
+      is_default: !camera.sources.some(item => item.kind === "video" && item.enabled),
     });
     updateCamera(camera.id, (current) => ({ ...current, sources: [...current.sources, next] }));
     setActiveSourceByCamera((prev) => ({ ...prev, [camera.id]: next.id }));
@@ -998,16 +999,13 @@ function CamerasSettingsPanelContent({
   function removeSource(cameraId: string, sourceId: string): void {
     if (!canReplacePrimary(sourceId)) return;
     if (savedCamera?.sources.some(item => item.id === sourceId) &&
-        !window.confirm(text("Excluir a fonte “" + activeSource?.name + "”? Verifique os fluxos que usam este vídeo.",
+        !window.confirm(text("Excluir a fonte “" + activeSource?.name + "”? Verifique os fluxos que usam esta fonte.",
           "Remove “" + activeSource?.name + "”? Check the flows that use this source."))) return;
     updateCamera(cameraId, (camera) => {
       const nextSources = camera.sources.filter((source) => source.id !== sourceId);
       return {
         ...camera,
-        sources: nextSources.map((source, index) => ({
-          ...source,
-          is_default: nextSources.some((item) => item.is_default) ? source.is_default : index === 0,
-        })),
+        sources: normalizeCameraSourcesForSave(nextSources),
       };
     });
   }
@@ -1296,7 +1294,7 @@ function CamerasSettingsPanelContent({
   }, [testKey]);
   const savedSource = savedCamera?.sources.find(item => item.id === activeSource?.id);
   const changingPublication = activeSource && activeCamera ? publicationChanges[activeCamera.id + ":" + activeSource.id] : undefined;
-  const test = activeCamera && activeSource && videoSaved && !saving && preparedRevision === saveRevision &&
+  const test = activeCamera && activeSource?.kind === "video" && videoSaved && !saving && preparedRevision === saveRevision &&
     activeCamera.enabled && activeSource.enabled && !invalidAddress &&
     changingPublication === undefined ? (
       <CameraVideoCheck key={[activeCamera.id, activeSource.id, saveRevision].join(":")}
@@ -1463,7 +1461,8 @@ function CamerasSettingsPanelContent({
                   onChange={event => selectProtocol(activeCamera, event.target.value === "onvif" ? "onvif" : "none")}
                 >
                   <option value="onvif">ONVIF</option>
-                  <option value="none">{text("Endereço de vídeo (RTSP)", "Video address (RTSP)")}</option>
+                  <option value="none">{activeSource?.kind === "data" ? t("ext.cameras.settings.sources.origin.data")
+                    : text("Endereço de vídeo (RTSP)", "Video address (RTSP)")}</option>
                 </select>
               </div>
               {activeCameraPersisted && <button className="dangerButton cameraDanger" type="button" onClick={() => removeCamera(activeCamera)}>
@@ -1567,6 +1566,10 @@ function CamerasSettingsPanelContent({
                 </select>
               </div>
             ) : null}
+            {activeSource?.kind === "data" && <div className="settingsDescription">
+              {text("Esta fonte recebe dados de uma integração. Para usar vídeo, adicione uma fonte em Fontes da câmera.",
+                "This source receives integration data. To use video, add a source under Camera sources.")}
+            </div>}
             {activeCamera.control.type === "none" && videoFields}
             {activeCamera.control.type === "none" && activeSource?.origin.type === "rtsp" && (
               <div className="cameraControls">
@@ -1618,7 +1621,7 @@ function CamerasSettingsPanelContent({
                   (activeCamera.control.type === "onvif" && !activeCamera.onvif?.xaddr?.trim())}
                 onClick={() => { setTestRevision(saveRevision + 1); void saveSettings(); }}>
                 <CameraIcon name="floppy-disk" /> {saving ? t("ext.cameras.video.saving") :
-                  activeCamera.enabled && activeSource?.enabled ? text("Salvar e testar", "Save and test") : text("Salvar câmera", "Save camera")}
+                  activeCamera.enabled && activeSource?.kind === "video" && activeSource.enabled ? text("Salvar e testar", "Save and test") : text("Salvar câmera", "Save camera")}
               </button>
             )}
             {test}
@@ -1677,7 +1680,7 @@ function CamerasSettingsPanelContent({
               <div className="settingsDescription" id={`camera-clock-help-${activeCamera.id}`}>
                 {t("ext.cameras.settings.technical.clock_domain_help")}
               </div>
-              <button className="chipButton" type="button" onClick={() => setOnvifResourcesCameraId(activeCamera.id)}>{t("ext.cameras.onvif.title")}</button>
+              {activeSource?.kind !== "data" && <button className="chipButton" type="button" onClick={() => setOnvifResourcesCameraId(activeCamera.id)}>{t("ext.cameras.onvif.title")}</button>}
             </details>
           </fieldset>
           {activeCameraPersisted && <CameraPrivacy key={activeCamera.id} id={activeCamera.id} text={text} />}
@@ -1688,7 +1691,9 @@ function CamerasSettingsPanelContent({
           <div className="settingsSectionHeader">
             <div>
               <div className="settingsDescription">
-                {t("ext.cameras.settings.sources.help", {}, "Fluxos, snapshots e diagnósticos escolhem uma destas fontes.")}
+                {activeSource?.kind === "data"
+                  ? text("Escolha uma fonte para os fluxos da câmera.", "Choose a source for camera flows.")
+                  : t("ext.cameras.settings.sources.help", {}, "Fluxos, snapshots e diagnósticos escolhem uma destas fontes.")}
               </div>
             </div>
             <div className="rowWrap">
@@ -1713,7 +1718,7 @@ function CamerasSettingsPanelContent({
               <div className="settingsSourceList">
                 {activeCamera.sources.map((source) => {
                   const selected = source.id === activeSource?.id;
-                  const health = sourceHealthFor(sourceHealth, activeCamera.id, source.id);
+                  const health = source.kind === "video" ? sourceHealthFor(sourceHealth, activeCamera.id, source.id) : null;
                   return (
                     <button
                       key={source.id}
@@ -1753,7 +1758,7 @@ function CamerasSettingsPanelContent({
                           }
                         />
                       </div>
-                      <div className="field" style={{ width: 180 }}>
+                      {activeSource.kind !== "data" && <div className="field" style={{ width: 180 }}>
                         <label className="label" htmlFor="camera-source-role">{t("ext.cameras.settings.sources.role", {}, "Papel")}</label>
                         <select
                           className="input"
@@ -1771,7 +1776,7 @@ function CamerasSettingsPanelContent({
                           <option value="zoom">{sourceRoleLabel("zoom", t)}</option>
                           <option value="custom">{sourceRoleLabel("custom", t)}</option>
                         </select>
-                      </div>
+                      </div>}
                       <details className="field" style={{ width: 160 }}>
                         <summary>{t("ext.cameras.settings.sources.optical_identity")}</summary>
                         <label className="label" htmlFor="camera-source-view">{t("ext.cameras.settings.sources.view", {}, "Visão")}</label>
@@ -1817,14 +1822,18 @@ function CamerasSettingsPanelContent({
                           {t("ext.cameras.settings.sources.transmit", {}, "Transmitir esta fonte")}
                         </label>
                       ) : null}
-                      <button className="chipButton" type="button" disabled={activeSource.is_default || !activeSource.enabled}
+                      {activeSource.kind === "video" && <button className="chipButton" type="button" disabled={activeSource.is_default || !activeSource.enabled}
                         onClick={() => makeDefaultSource(activeCamera.id, activeSource.id)}>
                         {activeSource.is_default ? t("ext.cameras.settings.sources.default", {}, "Fonte padrão") : t("ext.cameras.settings.sources.make_default", {}, "Tornar padrão")}
-                      </button>
+                      </button>}
                       <button className="dangerButton cameraDanger" type="button" onClick={() => removeSource(activeCamera.id, activeSource.id)}>
                         {t("core.actions.delete", {}, "Excluir")}
                       </button>
                     </div>
+                    {activeSource.kind === "data" ? <p className="settingsDescription">
+                      {text("Esta fonte recebe observações da integração sem capturar vídeo. Abra o fluxo para consultar o histórico de ocorrências.",
+                        "This source receives observations from the integration without capturing video. Open the flow to view its occurrence history.")}
+                    </p> : <>
                     {shared !== false && streamPublicationError ? <div className="errorText" role="alert">{t(streamPublicationError)}</div> : null}
                   {videoFields}
                   {test}
@@ -1948,6 +1957,7 @@ function CamerasSettingsPanelContent({
                       ) : null}
                       {activeHealth?.ingest_blocking_errors?.length ? <div role="alert" className="errorText">{t("ext.cameras.video.inputBlocked")}</div> : null}
                     </div>
+                    </>}
                   </div>
                 </div>
                 </div>

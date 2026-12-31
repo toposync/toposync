@@ -20,9 +20,12 @@ from typing import Any, Awaitable, Callable, Literal, TypeVar
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.responses import StreamingResponse
+from toposync.runtime.pipelines.access import accessible_pipelines, authorize_pipeline, validate_extension_resources
 from toposync.runtime.pipelines.inspection import PipelineInspectionStore
 from toposync.runtime.pipelines.capture_receipts import CaptureReceipts
-from toposync.runtime.pipelines.editing import PipelineEditRequest, PipelineRead, pipeline_revision, prepare_pipeline_duplicate
+from toposync.runtime.pipelines.editing import (
+    PipelineEditRequest, PipelineRead, pipeline_revision, prepare_pipeline_duplicate, preserve_import_origin,
+)
 from toposync.runtime.pipelines.inspection_api import install_inspection_routes
 from toposync.runtime.pipelines.demands import ResourceDemandRegistry
 from toposync.runtime.pipelines.demand_api import install_demand_routes
@@ -1221,6 +1224,7 @@ async def _lifespan(app: FastAPI):
     await asyncio.to_thread(notifications.occurrences.recover)
     services.register("notifications.upsert", notifications.upsert)
     services.register("occurrences.get", notifications.get_occurrence)
+    services.register("occurrences.visit_cursor", notifications.visit_cursor)
     services.register("occurrences.record", notifications.record_occurrence)
     services.register("occurrences.capture", notifications.capture_occurrence)
     services.register("occurrences.capture_confirmed", notifications.capture_confirmed)
@@ -1495,6 +1499,7 @@ async def _lifespan(app: FastAPI):
         config: AppConfig,
         contexts: dict[str, dict[str, Any]],
     ) -> None:
+        await validate_extension_resources(services, compiled, processing_server_id)
         if processing_server_id not in contexts:
             contexts[processing_server_id] = await _build_pipeline_diagnostics_context(
                 config_store, processing_server_id=processing_server_id, config=config
@@ -2904,7 +2909,7 @@ def create_app() -> FastAPI:
         return {
             "pipelines": [
                 {"name": item.name, "display_name": item.display_name, "enabled": item.enabled}
-                for item in pipelines
+                for item in await accessible_pipelines(request, pipelines)
             ]
         }
 
@@ -2912,7 +2917,7 @@ def create_app() -> FastAPI:
     async def list_pipelines(request: Request) -> PipelinesListResponse:
         _require(request, action="core:pipelines:read")
         config_store: ConfigStore = request.app.state.config_store
-        pipelines = await config_store.list_pipelines()
+        pipelines = await accessible_pipelines(request, await config_store.list_pipelines())
         return PipelinesListResponse(pipelines=[PipelineRead.from_pipeline(pipeline) for pipeline in pipelines])
 
     @app.get("/api/pipelines/operators", response_model=OperatorsListResponse)
@@ -2965,11 +2970,12 @@ def create_app() -> FastAPI:
         )
 
     async def _pipeline_compile_catalog(request: Request, pipeline: Pipeline) -> list[Pipeline]:
+        await authorize_pipeline(request, pipeline)
         if not any(node.get("operator") == "core.result_input" for node in pipeline.graph.get("nodes", [])):
             return [pipeline]
         # Expanded compilation exposes producer configuration, not just its public result.
         _inspection_owner(request)
-        stored = await request.app.state.config_store.list_pipelines()
+        stored = await accessible_pipelines(request, await request.app.state.config_store.list_pipelines())
         return [item for item in stored if item.name != pipeline.name] + [pipeline]
 
     @app.post("/api/pipelines/compile", response_model=PipelineCompileResponse)
@@ -3139,6 +3145,7 @@ def create_app() -> FastAPI:
         request: Request, body: PipelinePreviewFrameRequest
     ) -> Response:
         _require(request, action="core:pipelines:read")
+        await authorize_pipeline(request, body.pipeline)
         if automatic_policy.suspended_graph(body.pipeline.graph):
             raise HTTPException(409, "automatic_source_unavailable")
         reference_capture = body.purpose == "reference"
@@ -3306,6 +3313,7 @@ def create_app() -> FastAPI:
         template = await config_store.get_pipeline(template_name)
         if template is None:
             raise HTTPException(status_code=404, detail="Unknown template pipeline")
+        await authorize_pipeline(request, template)
 
         camera_ids = [str(item or "").strip() for item in (body.camera_ids or [])]
         camera_ids = [cid for cid in camera_ids if cid]
@@ -3388,6 +3396,8 @@ def create_app() -> FastAPI:
             except PipelineTemplateError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+            if "meta" in graph:
+                graph["meta"] = {key: value for key, value in graph["meta"].items() if key != "source_import"}
             instance = Pipeline(
                 name=instance_name,
                 enabled=bool(body.enabled),
@@ -3401,6 +3411,7 @@ def create_app() -> FastAPI:
             )
 
             try:
+                await authorize_pipeline(request, instance, activating=instance.enabled and not body.dry_run)
                 compiler.compile_pipeline(instance)
             except GraphCompileError as exc:
                 raise PipelineValidationError(str(exc)) from exc
@@ -3411,7 +3422,15 @@ def create_app() -> FastAPI:
 
             try:
                 if exists:
-                    await config_store.replace_pipeline(instance_name, instance)
+                    existing = await config_store.get_pipeline(instance_name)
+                    if existing is None:
+                        raise HTTPException(409, "pipeline_revision_conflict")
+                    await authorize_pipeline(request, existing)
+                    preserve_import_origin(instance, existing)
+                    try:
+                        await config_store.replace_pipeline(instance_name, instance, expected_pipeline=existing)
+                    except PipelineRevisionConflictError as exc:
+                        raise HTTPException(409, "pipeline_revision_conflict") from exc
                     updated.append(instance_name)
                 else:
                     await config_store.create_pipeline(instance)
@@ -3592,8 +3611,11 @@ def create_app() -> FastAPI:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
                 body = body.model_copy(update={"graph": graph})
             await _validate_publish_video_host_affinity(config_store, body)
+            preserve_import_origin(body)
             _validate_client_pipeline(request, body)
-            catalog = [item for item in await config_store.list_pipelines() if item.name != body.name] + [body]
+            await authorize_pipeline(request, body, activating=body.enabled)
+            visible = await accessible_pipelines(request, await config_store.list_pipelines())
+            catalog = [item for item in visible if item.name != body.name] + [body]
             compiler.compile_many([body], catalog=catalog)
             saved = await config_store.create_pipeline(body)
             await _emit_pipeline_lifecycle_event(
@@ -3632,6 +3654,7 @@ def create_app() -> FastAPI:
         if source is None:
             raise HTTPException(status_code=404, detail="Unknown pipeline")
 
+        await authorize_pipeline(request, source)
         existing_names = {p.name for p in await config_store.list_pipelines()}
         requested_name = (
             str(getattr(body, "new_name", "") or "").strip() if body is not None else ""
@@ -3659,6 +3682,7 @@ def create_app() -> FastAPI:
 
         try:
             await _validate_publish_video_host_affinity(config_store, duplicated)
+            await authorize_pipeline(request, duplicated, activating=duplicated.enabled)
             compiler.compile_pipeline(duplicated)
             saved = await config_store.create_pipeline(duplicated)
             await _emit_pipeline_lifecycle_event(
@@ -3682,9 +3706,7 @@ def create_app() -> FastAPI:
                 pass
         return PipelineRead.from_pipeline(saved)
 
-    @app.get("/api/pipelines/{pipeline_name}", response_model=PipelineRead)
-    async def get_pipeline(request: Request, pipeline_name: str) -> Pipeline:
-        _require(request, action="core:pipelines:read")
+    async def _read_authorized_pipeline(request: Request, pipeline_name: str) -> Pipeline:
         config_store: ConfigStore = request.app.state.config_store
         try:
             pipeline = await config_store.get_pipeline(pipeline_name)
@@ -3692,18 +3714,19 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if pipeline is None:
             raise HTTPException(status_code=404, detail="Unknown pipeline")
+        await authorize_pipeline(request, pipeline)
+        return pipeline
+
+    @app.get("/api/pipelines/{pipeline_name}", response_model=PipelineRead)
+    async def get_pipeline(request: Request, pipeline_name: str) -> Pipeline:
+        _require(request, action="core:pipelines:read")
+        pipeline = await _read_authorized_pipeline(request, pipeline_name)
         return PipelineRead.from_pipeline(pipeline)
 
     @app.get("/api/pipelines/{pipeline_name}/stats", response_model=PipelineStatsResponse)
     async def get_pipeline_stats(request: Request, pipeline_name: str) -> PipelineStatsResponse:
         _require(request, action="core:pipelines:read")
-        config_store: ConfigStore = request.app.state.config_store
-        try:
-            pipeline = await config_store.get_pipeline(pipeline_name)
-        except PipelineValidationError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if pipeline is None:
-            raise HTTPException(status_code=404, detail="Unknown pipeline")
+        pipeline = await _read_authorized_pipeline(request, pipeline_name)
         stats_store: PipelineStatsStore | None = getattr(
             request.app.state, "pipeline_stats_store", None
         )
@@ -3724,13 +3747,7 @@ def create_app() -> FastAPI:
     @app.post("/api/pipelines/{pipeline_name}/stats/reset", response_model=PipelineStatsResponse)
     async def reset_pipeline_stats(request: Request, pipeline_name: str) -> PipelineStatsResponse:
         _require(request, action="core:pipelines:write")
-        config_store: ConfigStore = request.app.state.config_store
-        try:
-            pipeline = await config_store.get_pipeline(pipeline_name)
-        except PipelineValidationError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if pipeline is None:
-            raise HTTPException(status_code=404, detail="Unknown pipeline")
+        pipeline = await _read_authorized_pipeline(request, pipeline_name)
         stats_store: PipelineStatsStore | None = getattr(
             request.app.state, "pipeline_stats_store", None
         )
@@ -3769,18 +3786,12 @@ def create_app() -> FastAPI:
         pipeline_name: str,
     ) -> PipelineStorageResponse:
         _require(request, action="core:pipelines:read")
-        config_store: ConfigStore = request.app.state.config_store
-        try:
-            pipeline = await config_store.get_pipeline(pipeline_name)
-        except PipelineValidationError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if pipeline is None:
-            raise HTTPException(status_code=404, detail="Unknown pipeline")
+        pipeline = await _read_authorized_pipeline(request, pipeline_name)
         storage_manager = getattr(request.app.state, "pipeline_storage_manager", None)
         if not isinstance(storage_manager, PipelineStorageManager):
             return PipelineStorageResponse(pipeline_name=pipeline.name)
 
-        settings = storage_settings_from_core_settings(await config_store.get_settings())
+        settings = storage_settings_from_core_settings(await request.app.state.config_store.get_settings())
         storage_manager.configure(settings)
         limits = storage_limits_from_pipeline(pipeline, settings=settings)
         summary = await asyncio.to_thread(
@@ -3799,18 +3810,12 @@ def create_app() -> FastAPI:
         purge: bool = Query(default=False),
     ) -> PipelineStorageResponse:
         _require(request, action="core:pipelines:write")
-        config_store: ConfigStore = request.app.state.config_store
-        try:
-            pipeline = await config_store.get_pipeline(pipeline_name)
-        except PipelineValidationError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if pipeline is None:
-            raise HTTPException(status_code=404, detail="Unknown pipeline")
+        pipeline = await _read_authorized_pipeline(request, pipeline_name)
         storage_manager = getattr(request.app.state, "pipeline_storage_manager", None)
         if not isinstance(storage_manager, PipelineStorageManager):
             return PipelineStorageResponse(pipeline_name=pipeline.name)
 
-        settings = storage_settings_from_core_settings(await config_store.get_settings())
+        settings = storage_settings_from_core_settings(await request.app.state.config_store.get_settings())
         storage_manager.configure(settings)
         limits = storage_limits_from_pipeline(pipeline, settings=settings)
         if purge:
@@ -3968,13 +3973,7 @@ def create_app() -> FastAPI:
         point_limit: int = Query(default=720, ge=50, le=5000),
     ) -> PipelineTelemetryNumericResponse:
         _require(request, action="core:pipelines:read")
-        config_store: ConfigStore = request.app.state.config_store
-        try:
-            pipeline = await config_store.get_pipeline(pipeline_name)
-        except PipelineValidationError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if pipeline is None:
-            raise HTTPException(status_code=404, detail="Unknown pipeline")
+        pipeline = await _read_authorized_pipeline(request, pipeline_name)
         telemetry_store = getattr(request.app.state, "pipeline_telemetry_store", None)
         if telemetry_store is None:
             return PipelineTelemetryNumericResponse(
@@ -4019,13 +4018,7 @@ def create_app() -> FastAPI:
         window_seconds: int | None = Query(default=None, ge=1, le=7 * 24 * 60 * 60),
     ) -> PipelineTelemetryImageMarkersResponse:
         _require(request, action="core:pipelines:read")
-        config_store: ConfigStore = request.app.state.config_store
-        try:
-            pipeline = await config_store.get_pipeline(pipeline_name)
-        except PipelineValidationError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if pipeline is None:
-            raise HTTPException(status_code=404, detail="Unknown pipeline")
+        pipeline = await _read_authorized_pipeline(request, pipeline_name)
         telemetry_store = getattr(request.app.state, "pipeline_telemetry_store", None)
         if telemetry_store is None:
             return PipelineTelemetryImageMarkersResponse(pipeline_name=pipeline.name)
@@ -4068,6 +4061,7 @@ def create_app() -> FastAPI:
             expected = await config_store.get_pipeline(pipeline_name)
             if expected is None:
                 raise HTTPException(404, detail="Unknown pipeline")
+            await authorize_pipeline(request, expected)
             if body.revision is not None and body.revision != pipeline_revision(expected):
                 raise HTTPException(409, detail="pipeline_revision_conflict")
             revision = body.revision
@@ -4099,8 +4093,11 @@ def create_app() -> FastAPI:
             ):
                 raise HTTPException(428, detail="pipeline_revision_required")
             await _validate_publish_video_host_affinity(config_store, body)
+            preserve_import_origin(body, expected)
             _validate_client_pipeline(request, body)
-            catalog = [item for item in await config_store.list_pipelines() if item.name not in {body.name, pipeline_name}] + [body]
+            await authorize_pipeline(request, body, activating=body.enabled)
+            visible = await accessible_pipelines(request, await config_store.list_pipelines())
+            catalog = [item for item in visible if item.name not in {body.name, pipeline_name}] + [body]
             compiler.compile_many([body], catalog=catalog)
             saved = await config_store.replace_pipeline(pipeline_name, body, expected_pipeline=expected)
             await _emit_pipeline_lifecycle_event(
@@ -4142,6 +4139,7 @@ def create_app() -> FastAPI:
         pipeline = await request.app.state.config_store.get_pipeline(pipeline_name)
         if not pipeline:
             raise HTTPException(404, "Unknown pipeline")
+        await authorize_pipeline(request, pipeline, activating=body.enabled)
         if pipeline.editor_mode == "python" and _auth_context(request).agent_token and not _auth_context(request).agent_full:
             raise HTTPException(403, {"code": "agent_permission_required", "requires": ["full"]})
         if pipeline.enabled != body.enabled:
@@ -4154,7 +4152,11 @@ def create_app() -> FastAPI:
         _require(request, action="core:pipelines:write")
         config_store: ConfigStore = request.app.state.config_store
         try:
-            removed = await config_store.delete_pipeline(pipeline_name)
+            expected = await config_store.get_pipeline(pipeline_name)
+            if expected is None:
+                raise HTTPException(404, detail="Unknown pipeline")
+            await authorize_pipeline(request, expected)
+            removed = await config_store.delete_pipeline(pipeline_name, expected_pipeline=expected)
             telemetry_store = getattr(request.app.state, "pipeline_telemetry_store", None)
             if telemetry_store is not None:
                 try:
@@ -4179,6 +4181,8 @@ def create_app() -> FastAPI:
                 empty = build_pipeline_graph_v2(graph_uid=removed.name, nodes=[], edges=[])
                 return removed.model_copy(update={"graph": empty, "python_source": ""})
             return removed
+        except PipelineAlreadyExistsError as exc:
+            raise HTTPException(409, detail="pipeline_revision_conflict") from exc
         except PipelineValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except KeyError as exc:

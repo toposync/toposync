@@ -7,8 +7,9 @@ import type {
 } from "../types";
 import { SubModal } from "../ui/SubModal";
 import { CameraObservationPresetModal } from "./CameraObservationPresetModal";
+import { ProviderRecipeModal } from "./ProviderRecipeModal";
 import { CameraPipelinePresetModal } from "./CameraPipelinePresetModal";
-import { CAMERA_PIPELINE_PRESET_CARDS, canUseRecipe, visibleCameraPipelines } from "./cameraFlowRecipes";
+import { CAMERA_PIPELINE_PRESET_CARDS, canUseRecipe, recipeSources, visibleCameraPipelines } from "./cameraFlowRecipes";
 
 type Correction = "sources" | "mapping" | "general";
 
@@ -69,7 +70,9 @@ export function CameraFlowsSection({
   const catalogOpen = expanded || Boolean(list && !cameraPipelinesError && !flows.length);
   const contexts = cameraContexts?.camera_id === camera.id ? cameraContexts : null;
   const compositions = contexts?.compositions ?? [];
-  const sources = camera.sources.filter(item => item.kind === "video" && item.enabled);
+  const sources = recipeSources(camera.sources, preset);
+  const dataOnly = camera.sources.some(item => item.kind === "data") && !camera.sources.some(item => item.kind === "video");
+  const cards = dataOnly ? CAMERA_PIPELINE_PRESET_CARDS.filter(item => item.preset === "external_objects") : CAMERA_PIPELINE_PRESET_CARDS;
   const card = CAMERA_PIPELINE_PRESET_CARDS.find(item => item.preset === preset);
   const eligible = card ? sources.filter(source => canUseRecipe(card, compositions, source.id)) : [];
   const source = eligible.find(item => item.id === activeSourceId) || eligible.find(item => item.is_default) || eligible[0];
@@ -155,7 +158,7 @@ export function CameraFlowsSection({
     {catalogOpen && <div style={{ display: "grid", gap: 14, minWidth: 0 }}>
       {!flows.length && <strong>{text("Escolha uma receita para criar o primeiro fluxo", "Choose a recipe for your first flow")}</strong>}
       <div className="cameraPipelinePresetGrid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: 12 }}>
-        {CAMERA_PIPELINE_PRESET_CARDS.map((recipe, index) => {
+        {cards.map((recipe, index) => {
           const hintId = `camera-recipe-${recipe.preset}-hint`;
           return <button key={recipe.preset} type="button" className="cameraPipelinePresetCard"
             aria-label={recipe.title[language]} aria-describedby={hintId} aria-haspopup="dialog"
@@ -179,6 +182,7 @@ export function CameraFlowsSection({
     {card && (unavailable ? <SubModal title={card.title[language]} closeLabel={t("core.actions.close")} open onClose={modalProps.onClose}
       panelStyle={{ width: "min(480px, calc(100vw - 28px))" }} bodyStyle={{ display: "grid", gap: 20 }}>
       <div role="status">{saveFirst ? text("Salve a câmera antes de continuar.", "Save the camera before continuing.")
+        : !sources.length && preset === "external_objects" ? text("Ative uma fonte de dados ou de vídeo.", "Enable a data or video source.")
         : !sources.length ? t("ext.cameras.pipelines.no_video_source")
         : needsOnvif ? text("Configure o controle ONVIF para escolher o sinal da campainha.", "Set up ONVIF control to choose a doorbell signal.")
         : waiting ? t("core.ui.loading")
@@ -188,7 +192,9 @@ export function CameraFlowsSection({
       {!saveFirst && !waiting && <button type="button" style={{ justifySelf: "end" }} className="primaryButton" onClick={() => correct(correction)}>
         {correction === "general" ? text("Configurar ONVIF", "Set up ONVIF") : correction === "sources" ? text("Configurar fontes", "Set up sources") : text("Abrir mapeamento", "Open mapping")}
       </button>}
-    </SubModal> : card.observation ? <CameraObservationPresetModal {...modalProps} ui={ui} cameras={cameras} />
+    </SubModal> : preset === "external_objects" || preset === "event_detection"
+      ? <ProviderRecipeModal {...modalProps} preset={preset} sources={sources} />
+      : card.observation ? <CameraObservationPresetModal {...modalProps} ui={ui} cameras={cameras} />
       : <CameraPipelinePresetModal {...modalProps}
           ptzPresets={cameraPipelinesLoading || cameraPipelinesError ? undefined : list?.ptz_attention_presets} />)}
   </div>;

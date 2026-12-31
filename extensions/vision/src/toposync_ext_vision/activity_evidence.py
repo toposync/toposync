@@ -19,6 +19,34 @@ def _identifier(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def _observation_coordinates(payload):
+    source = payload["source"]
+    camera = payload["camera_id"]
+    clock = source.get("clock_domain")
+    if not clock:
+        # A local capture generation without a shared clock has its own time base.
+        capture = payload["capture_evidence"]
+        clock = _identifier([camera, source.get("source_id"), capture["capture_instance"], capture["generation"]])
+    coordinates = {
+        "camera_id": camera, "source_id": source.get("source_id"), "clock_domain": clock,
+        "observed_at": (payload.get("media") or {}).get("ts"),
+    }
+    for key, label in (("camera_name", payload.get("camera_name")), ("source_name", source.get("source_name"))):
+        if isinstance(label, str) and label.strip():
+            coordinates[key] = label.strip()
+    return coordinates
+
+
+def _position_fields(packet):
+    spatial = spatial_context(packet)
+    if (spatial.status != "estimate" or not spatial.calibration_revision
+            or packet.metadata.get("ptz_geometry_safe") is False
+            or (packet.payload.get("mapping") or {}).get("move_status") == "moving"):
+        return {}
+    return {"position": spatial.position, "coordinate_reference": spatial.composition_id,
+            "mapping_revision": spatial.calibration_revision}
+
+
 def _evidence_identifier(value):
     return _identifier({key: item for key, item in value.items() if key not in {
         "lifecycle", "reason", "replay", "episode_id", "member_id", "evidence_id", "message_id",
@@ -125,12 +153,9 @@ class ActivityEvidenceRuntime(TransformOperatorRuntime):
         reason = descriptor.get("reason") or descriptor.get("status") or "observed"
         value = {
             "episode_id": episode, "participant_id": participant, "member_id": member,
-            "category": subject.get("category"), "camera_id": camera,
-            "source_id": source.get("source_id"), "lifecycle": packet.lifecycle.value.upper(),
-            "observed_at": (payload.get("media") or {}).get("ts"),
+            "category": subject.get("category"), "lifecycle": packet.lifecycle.value.upper(),
+            **_observation_coordinates(payload),
             "started_at": descriptor.get("started_at", subject.get("started_ts")),
-            # No shared clock claim when the source has not provided one.
-            "clock_domain": source.get("clock_domain") or _identifier([camera, source.get("source_id"), capture.get("capture_instance"), capture.get("generation")]),
             "capture_instance": capture.get("capture_instance"),
             "capture_generation": capture.get("generation"), "frame_sequence": capture.get("sequence"),
             "association_reason": association.get("reason"),
@@ -140,9 +165,6 @@ class ActivityEvidenceRuntime(TransformOperatorRuntime):
         }
         if activity and activity.get("entity_id") != participant:
             raise ValueError("Activity membership differs from its association evidence")
-        for key, label in (("camera_name", payload.get("camera_name")), ("source_name", source.get("source_name"))):
-            if isinstance(label, str) and label.strip():
-                value[key] = label.strip()
         group = association.get("group")
         group_id = None
         if group is not None:
@@ -221,12 +243,9 @@ class ActivityEvidenceRuntime(TransformOperatorRuntime):
                 "camera_id", "capture_evidence", "source", "media", "frame_ts"
             ) if field in previous[1].payload}}
         else:
-            spatial = spatial_context(packet)
-            if spatial.status == "estimate" and packet.metadata.get("ptz_geometry_safe") is not False and (payload.get("mapping") or {}).get("move_status") != "moving":
-                value.update(position=spatial.position, coordinate_reference=spatial.composition_id,
-                             mapping_revision=spatial.calibration_revision)
-                if visit and association.get("position_error_metres") is not None:
-                    value["position_error_metres"] = association["position_error_metres"]
+            value.update(_position_fields(packet))
+            if "position" in value and visit and association.get("position_error_metres") is not None:
+                value["position_error_metres"] = association["position_error_metres"]
             value["evidence_id"] = _evidence_identifier(value)
         value["message_id"] = _message_identifier(value)
         if "identity_binding" in payload:

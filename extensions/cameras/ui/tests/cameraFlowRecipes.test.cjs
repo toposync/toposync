@@ -25,7 +25,7 @@ test("explicit camera flows include drafts and each user flow is counted once", 
 
 test("the proximity recipe leads the catalog and the simple test needs no mapping", () => {
   assert.deepEqual(Array.from(cards, card => card.preset), [
-    "presence_area", "people_simple", "area_presence", "area_entry", "person_stopped", "vehicle_stopped",
+    "presence_area", "people_simple", "external_objects", "event_detection", "area_presence", "area_entry", "person_stopped", "vehicle_stopped",
     "people_individual", "person_vehicle_interaction", "doorbell_visitor", "audio_anomaly", "visual_state", "area_group_entry",
   ]);
   assert.ok(cards.every(card => card.tags.length <= 2));
@@ -42,9 +42,9 @@ test("mapping eligibility is source-specific, accepts legacy mappings and requir
   element.mapping = { source_id: "hd", live_mapping: true, live_source_ids: ["hd", "low"] };
   assert.equal(canUseRecipe(cards[0], spaces, "low"), true);
   assert.equal(canUseRecipe(cards[0], spaces, "old"), false);
-  assert.equal(canUseRecipe(cards[2], spaces, "hd"), false);
+  assert.equal(canUseRecipe(cards.find(item => item.preset === "area_presence"), spaces, "hd"), false);
   spaces[0].areas.push({ vertices_count: 3 });
-  assert.equal(canUseRecipe(cards[2], spaces, "hd"), true);
+  assert.equal(canUseRecipe(cards.find(item => item.preset === "area_presence"), spaces, "hd"), true);
 });
 
 test("a lost create response checks the disabled draft once before allowing a retry", async () => {
@@ -69,4 +69,17 @@ test("notification defaults follow the active language and server failures keep 
   const error = new Error("camera rtsp://secret@device/private");
   error.status = 400;
   assert.doesNotMatch(recipeCreationError(error, "en"), /secret|private/);
+});
+
+test("only provider tracking can use an enabled data source", () => {
+  const { recipeSources } = load("settings/cameraFlowRecipes.ts");
+  const sources = [
+    { id: "objects", kind: "data", enabled: true },
+    { id: "off", kind: "data", enabled: false },
+    { id: "main", kind: "video", enabled: true },
+  ];
+  for (const card of cards) {
+    const identifiers = recipeSources(sources, card.preset).map(source => source.id);
+    assert.deepEqual(identifiers, card.preset === "external_objects" ? ["objects", "main"] : ["main"]);
+  }
 });

@@ -58,7 +58,10 @@ class VisionExtension(BaseExtension):
         self._register_shutdown(app)
         registry = getattr(app.state, "pipeline_operator_registry", None)
         if isinstance(registry, OperatorRegistry):
+            from .tracked_object_scope import validate_tracked_object_scope
+
             register_vision_pipeline_operators(registry)
+            services.register("pipeline.validate_activation.com.toposync.vision", validate_tracked_object_scope)
         if camera_observations_available():
             from .automatic import register_automatic_capabilities
 

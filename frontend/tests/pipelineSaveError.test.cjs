@@ -79,6 +79,7 @@ function harness({ validationFailure = false, saveFailure = false, draftPresent 
     validateActiveGraph: noop, discardTopologyChanges: noop, resetTelemetryAndStats: noop,
     updatePipelineStorageLimitBytes: noop, setDuplicateOpen: noop, handleDelete: noop,
     TopologyView: () => React.createElement("div", { "data-testid": "topology" }),
+    PipelineActivityHistory: () => null, notificationDetailPanels: [],
     PipelineTelemetryOverviewCard: () => null, PipelineStorageCard: () => null, PipelineInspectionPanel: () => null,
     t: (key) => key,
     isRecord: (value) => value !== null && typeof value === "object" && !Array.isArray(value),

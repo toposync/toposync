@@ -341,9 +341,13 @@ def _validate_detection_topology(
 
 def register_vision_pipeline_operators(registry: OperatorRegistry) -> None:
     from ..activity_evidence import register_activity_evidence_operator
+    from ..tracked_object_activity import register_tracked_object_activity_operator
     from ..visual_state.operator import register_visual_state_operator
+    from .filter_size import register_size_filter_operator
 
     register_activity_evidence_operator(registry)
+    register_tracked_object_activity_operator(registry)
+    register_size_filter_operator(registry)
     register_visual_state_operator(registry)
     from ..association_runtime import register_association_operator
     from ..observation_detail import register_observation_detail_operator

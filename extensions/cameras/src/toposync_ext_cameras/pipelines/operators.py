@@ -236,6 +236,11 @@ def _camera_source_expression_hints() -> list[Any]:
             description="Camera display name copied into metadata.",
         ),
         metadata_path_hint(
+            "metadata.event_gate_open",
+            value_type="boolean",
+            description="Effective window of the connected gate, including minimum observation time.",
+        ),
+        metadata_path_hint(
             "metadata.capture_backend",
             value_type="string",
             description="Frame grabber backend used by the source.",
@@ -1663,6 +1668,7 @@ class CameraSourceRuntime(SourceOperatorRuntime):
         self._ingest_blocking_errors: tuple[str, ...] = ()
         self._gate_open = True
         self._gate_known = False
+        self._gate_attached = False
         self._onvif_gate_attached = False
         self._native_observation = None
         self._gate_waiting_first_frame = False
@@ -1819,12 +1825,26 @@ class CameraSourceRuntime(SourceOperatorRuntime):
                 return refreshed
         return snapshot
 
+    def _reset_gate_window(self) -> None:
+        self._gate_open = False
+        self._gate_known = False
+        self._gate_waiting_first_frame = False
+        self._gate_observation_until = 0.0
+        self._onvif_gate_attached = False
+        self._native_observation = None
+
     async def _consume_gate_packets(self, context) -> None:  # noqa: ANN001
         gate_channel = context.inputs.get("gate")
         if gate_channel is None:
+            if self._gate_attached:
+                self._reset_gate_window()
+                self._gate_attached = False
             self._gate_open = True
-            self._gate_known = True
             return
+
+        if not self._gate_attached:
+            self._reset_gate_window()
+            self._gate_attached = True
 
         if self._config.observe_on_start and not self._initial_observation_started:
             self._initial_observation_started = True
@@ -1845,6 +1865,20 @@ class CameraSourceRuntime(SourceOperatorRuntime):
                 continue
 
             value = packet.payload.get("gate_open")
+            event_gate = packet.payload.get("event_gate")
+            if event_gate is not None:
+                if (
+                    not isinstance(event_gate, dict)
+                    or not isinstance(value, bool)
+                    or packet.payload.get("camera_id") != self._config.camera_id
+                    or packet.payload.get("camera_source_id") != self._config.source_id
+                ):
+                    self._reset_gate_window()
+                    continue
+                if event_gate.get("reset") is True:
+                    self._reset_gate_window()
+
+            self._native_observation = None
             self._onvif_gate_attached = isinstance(packet.payload.get("onvif"), dict)
             if self._onvif_gate_attached:
                 self._native_observation = {key: packet.payload["onvif"][key] for key in (
@@ -1869,9 +1903,12 @@ class CameraSourceRuntime(SourceOperatorRuntime):
                 self._gate_known = True
                 continue
 
+    def _event_gate_open(self) -> bool:
+        return self._gate_open or time.monotonic() < self._gate_observation_until
+
     def _capture_gate_open(self) -> bool:
-        return (self._gate_open or self._config.keep_capture_when_gate_closed
-                or time.monotonic() < self._gate_observation_until or self._visual_observation_retained())
+        return (self._event_gate_open() or self._config.keep_capture_when_gate_closed
+                or self._visual_observation_retained())
 
     def _visual_observation_retained(self) -> bool:
         if not self._config.observation_window_id:
@@ -2094,6 +2131,7 @@ class CameraSourceRuntime(SourceOperatorRuntime):
                 },
             ),
         }
+        event_gate_open = self._event_gate_open()
         return Packet.create(
             stream_id=f"camera:{stream_suffix}",
             lifecycle=Lifecycle.UPDATE,
@@ -2134,9 +2172,10 @@ class CameraSourceRuntime(SourceOperatorRuntime):
                 "source_status": str(capture_metrics.get("source_status") or ""),
                 "visual_observation_retained": self._visual_observation_retained(),
                 "ptz_view_requires_qualification": self._source_has_ptz,
-                **({"onvif_gate_open": self._gate_open or time.monotonic() < self._gate_observation_until,
+                **({"event_gate_open": event_gate_open} if self._gate_attached else {}),
+                **({"onvif_gate_open": event_gate_open,
                     "onvif_signal_open": self._gate_open,
-                    "onvif_observation_retained": not self._gate_open and time.monotonic() < self._gate_observation_until}
+                    "onvif_observation_retained": not self._gate_open and event_gate_open}
                    if self._onvif_gate_attached else {}),
                 **(
                     {

@@ -133,12 +133,12 @@ test('saved camera labels remain literal, even with placeholders and same-name s
     {...entry, camera_name:'Portão', source_name:'Wide'},
   ];
   i18n.setLocale('pt-BR');
-  assert.equal(labels.activitySourceLabel(i18n.t, entry, sources), 'Câmera Portão · Vídeo Wide');
+  assert.equal(labels.activitySourceLabel(i18n.t, entry, sources), 'Câmera Portão · Fonte Wide');
   const saved = {...entry, camera_name:'Leste {{source}}', source_name:'$& · HD'};
-  assert.equal(labels.activitySourceLabel(i18n.t, saved, sources), 'Câmera Leste {{source}} · Vídeo $& · HD');
+  assert.equal(labels.activitySourceLabel(i18n.t, saved, sources), 'Câmera Leste {{source}} · Fonte $& · HD');
   i18n.setLocale('en');
-  assert.equal(labels.activitySourceLabel(i18n.t, saved, sources), 'Camera Leste {{source}} · Video $& · HD');
-  assert.equal(labels.activitySourceLabel(i18n.t, entry, []), 'Unnamed video');
+  assert.equal(labels.activitySourceLabel(i18n.t, saved, sources), 'Camera Leste {{source}} · Source $& · HD');
+  assert.equal(labels.activitySourceLabel(i18n.t, entry, []), 'Unnamed source');
 });
 const { renderToStaticMarkup } = require('react-dom/server');
 const imports = { react, 'react/jsx-runtime':require('react/jsx-runtime'), '../../util/i18n':{ i18n }, './activityLabels':labels };
@@ -231,7 +231,7 @@ test('visit labels distinguish present and previous views, preserve the recorded
   for (const patch of [{status:'CLOSE'}, {observation_state:'interrupted'}]) {
     assert.equal(labels.activityOriginLabels(i18n.t, {...occurrence,...patch}, sources).active.length, 0);
   }
-  assert.equal(labels.activityOriginLabels(i18n.t, occurrence).active.join(', '), 'Vídeo sem nome');
+  assert.equal(labels.activityOriginLabels(i18n.t, occurrence).active.join(', '), 'Fonte sem nome');
 });
 
 test('history explains a confirmed exit, an inconclusive end and an interrupted observation without a made-up duration', () => {

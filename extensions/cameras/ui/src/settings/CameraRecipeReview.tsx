@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { HostI18n, PipelineReviewPanel } from "@toposync/plugin-api";
-import { fetchCameraContexts, fetchCamerasIndex } from "../api/camerasApi";
+import { fetchCameraContexts, fetchCameraProviders, fetchCamerasIndex, type CameraProvider } from "../api/camerasApi";
 import type { CameraContextsResponse, CamerasIndex } from "../types";
 import { observationCategoryLabel } from "./visionModelCatalog";
 
@@ -13,6 +13,11 @@ function nodesOf(graph: unknown): Node[] {
   const nodes = (graph as { nodes?: Node[] } | null)?.nodes;
   return Array.isArray(nodes) && nodes.every(node => node && typeof node === "object" && typeof node.operator === "string" && node.config && typeof node.config === "object" && !Array.isArray(node.config)) ? nodes : [];
 }
+const objectOperators = new Set([
+  "camera.tracked_objects", "vision.tracked_object_activity", "camera.event_gate", "camera.source", "vision.detect",
+  "vision.filter_size", "camera.camera_mapping", "vision.track", "camera.frame_occurrence", "vision.activity_evidence",
+  "camera.recording_reference", "core.record_occurrence",
+]);
 const known = new Set([
   "camera.source", "camera.audio_source", "camera.audio_features", "camera.audio_occurrence", "camera.audio_group", "camera.audio_correlation",
   "camera.area_occurrence", "camera.area_restriction", "camera.recent_onvif_event", "camera.onvif_state_gate", "camera.camera_mapping", "camera.image_crop", "camera.image_resize", "camera.motion_gate", "camera.velocity_estimation",
@@ -21,6 +26,11 @@ const known = new Set([
 ]);
 export function supportsRecipeReview(graph: unknown): boolean {
   const nodes = nodesOf(graph);
+  const has = (operator: string) => nodes.some(node => node.operator === operator);
+  if (has("core.record_occurrence") && nodes.every(node => objectOperators.has(node.operator))) {
+    return has("camera.tracked_objects") ? has("vision.tracked_object_activity") && !has("camera.source")
+      : has("camera.event_gate") && has("camera.source") && has("vision.detect") && has("vision.activity_evidence");
+  }
   return nodes.some(node => node.operator === "camera.source" || node.operator === "camera.audio_source")
     && nodes.some(node => node.operator === "core.notify")
     && nodes.every(node => known.has(node.operator) && node.config && typeof node.config === "object");
@@ -37,8 +47,23 @@ function CameraRecipeReview({ graph, i18n }: { graph: unknown; i18n: HostI18n })
   const [failed, setFailed] = useState(false);
   const [areaContexts, setAreaContexts] = useState<CameraContextsResponse[] | null>(null);
   const [areaContextFailed, setAreaContextFailed] = useState(false);
+  const objectSource = nodes.find(node => node.operator === "camera.tracked_objects" || node.operator === "camera.event_gate");
+  const mapping = nodes.find(node => node.operator === "camera.camera_mapping");
+  const size = nodes.find(node => node.operator === "vision.filter_size");
+  const recording = nodes.find(node => node.operator === "camera.recording_reference");
+  const providerId = String(objectSource?.config.provider_id ?? "");
+  const [providers, setProviders] = useState<CameraProvider[]>();
+  useEffect(() => {
+    if (!providerId) return;
+    const controller = new AbortController();
+    fetchCameraProviders(controller.signal).then(setProviders).catch(() => {
+      if (!controller.signal.aborted) setProviders([]);
+    });
+    return () => controller.abort();
+  }, [providerId]);
+  const provider = providers?.find(item => item.id === providerId);
   const boundAreas = nodes.some(node => ["camera.area_occurrence", "camera.area_restriction"].includes(node.operator) && node.config.composition_id);
-  const contextCameraIds = JSON.stringify(boundAreas ? [...new Set(nodes.filter(node => node.operator === "camera.camera_mapping")
+  const contextCameraIds = JSON.stringify(boundAreas || (objectSource && mapping) ? [...new Set(nodes.filter(node => node.operator === "camera.camera_mapping")
     .map(node => String(node.config.camera_id || "")).filter(Boolean))] : []);
   const areaReferenceKey = JSON.stringify(nodes.filter(node => ["camera.area_occurrence", "camera.area_restriction"].includes(node.operator))
     .map(node => [node.config.composition_id, (node.config.area as SavedArea | undefined)?.id,
@@ -62,7 +87,7 @@ function CameraRecipeReview({ graph, i18n }: { graph: unknown; i18n: HostI18n })
     fetchCamerasIndex(controller.signal).then(value => setCameras(value.cameras)).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, []);
-  const sources = nodes.filter(node => node.operator === "camera.source" || node.operator === "camera.audio_source");
+  const sources = nodes.filter(node => ["camera.source", "camera.audio_source", "camera.tracked_objects"].includes(node.operator));
   const categories = nodes.find(node => node.operator === "core.category_gate" && node.config.mode === "include")?.config.categories;
   const hasSpatialRelation = nodes.some(node => node.operator === "vision.spatial_relation_event");
   const storedImages = nodes.filter(node => node.operator === "core.store_images");
@@ -93,6 +118,28 @@ function CameraRecipeReview({ graph, i18n }: { graph: unknown; i18n: HostI18n })
     })}
     {failed && <p role="status">{text("Não foi possível conferir as fontes. Revise a câmera antes de habilitar.", "Sources could not be checked. Review the camera before enabling.")}</p>}
     <div><strong>{text("O que será observado", "What will be observed")}</strong>
+      {objectSource && <>
+        <p>{text("Origem dos dados", "Data provider")} · {provider?.name || providerId}
+          {objectSource.config.binding_id ? ` · ${String(objectSource.config.binding_id)}` : ""}</p>
+        {providers && !provider && <p role="alert">{text("Origem indisponível. Revise a integração antes de ativar.",
+          "Provider unavailable. Check the integration before enabling.")}</p>}
+        {objectSource.operator === "camera.tracked_objects" ? <p>
+          {text("Rastreamento na origem, sem captura de vídeo", "Provider tracking without video capture")}
+          {Array.isArray(objectSource.config.classes) && " · " + objectSource.config.classes.map(value => observationCategoryLabel(String(value), locale)).join(", ")}
+        </p> : <>
+          <p>{objectSource.config.match === "all" ? text("Exige todos os sinais", "Requires all signals")
+            : text("Ativar com qualquer sinal", "Activate on any signal")}
+            {Array.isArray(objectSource.config.signals) && " · " + objectSource.config.signals.join(", ")}
+            {Number(objectSource.config.hold_seconds) > 0 && ` · ${String(objectSource.config.hold_seconds)} s`}</p>
+          {objectSource.config.fail_open === true && <p role="alert">{text("O vídeo será analisado mesmo se o sinal ficar indisponível.",
+            "Video will be analyzed even when the signal becomes unavailable.")}</p>}
+        </>}
+        {size && <p>{text("Mínimos do lado maior e do menor", "Minimum long and short sides")} · {Number(size.config.min_long_px ?? 100)} px · {Number(size.config.min_short_px ?? 0)} px</p>}
+        <p>{mapping ? text("Mapa", "Map") + " · " + (areaContexts?.flatMap(context => context.compositions)
+          .find(item => item.id === mapping.config.composition_id)?.name || (areaContexts === null && !areaContextFailed
+            ? text("Conferindo espaço…", "Checking space…") : text("Espaço indisponível ou sem acesso", "Space unavailable or inaccessible")))
+          : text("Sem projeção na planta.", "No floor plan projection.")}</p>
+      </>}
       {nodes.filter(node => ["ai.condition_filter", "vision.detect", "camera.area_occurrence", "core.stationary_event", "camera.audio_features", "vision.spatial_relation_event", "vision.group_events"].includes(node.operator) && !(hasSpatialRelation && node.operator === "vision.group_events")).map(node => <p key={node.id} style={{ margin: "8px 0 0" }}>
         {node.operator === "camera.audio_features" ? text("Som acima da referência fornecida. Suporte de áudio ainda não verificado.", "Sound above the supplied baseline. Audio support has not been verified.")
           : node.operator === "ai.condition_filter" ? String(node.config.condition_description || text("Condição sem descrição", "Condition has no description"))
@@ -118,6 +165,7 @@ function CameraRecipeReview({ graph, i18n }: { graph: unknown; i18n: HostI18n })
     </div>
     <div><strong>{text("Saída", "Output")}</strong><p style={{ margin: "8px 0 0" }}>{text("Ocorrência no histórico", "History occurrence")}{savesSceneAndCrop ? text(" com a cena e o recorte do grupo", " with the scene and a crop of the group")
       : storedImages.length ? text(" com imagem registrada", " with a saved image") : ""}.</p>
+      {recording && <p>{text("Vincula a gravação da origem quando disponível.", "Links the provider recording when available.")}</p>}
       {priorityLabel && <p style={{ margin: "8px 0 0" }}>{text("Prioridade do aviso", "Notification priority")} · {priorityLabel}</p>}
       {nodes.filter(node => ["camera.audio_occurrence", "camera.audio_group"].includes(node.operator)).map(node => <p key={node.id} style={{ margin: "8px 0 0" }}>{node.config.retain_audio ? text("Trecho privado de áudio retido por até 24 horas.", "Private audio clip retained for up to 24 hours.") : text("Sem retenção de áudio para escuta posterior.", "No audio retention for later playback.")}</p>)}
     </div>

@@ -185,3 +185,75 @@ test("a visit update retains the selected frame and focus while waiting, and cle
   await page.locator('[role="alert"]', {hasText:"activity.unavailable"}).waitFor({timeout:2000});
   assert.equal(await frame.count(), 0);
 });
+
+test("a saved flow opens authorized history and image coordinates without an in-app notification", async context => {
+  const browser = await chromium.launch();
+  context.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(3000);
+  await page.setContent('<div id="root"></div>');
+  for (const lib of ["react", "react-dom"]) {
+    await page.addScriptTag({ path: path.join(path.dirname(require.resolve(lib)), "umd", lib + ".development.js") });
+  }
+  const files = ["util/activity.ts", "ui/notifications/activityLabels.ts", "ui/notifications/ActivityView.tsx",
+    "ui/notifications/AutomaticNotice.tsx", "ui/notifications/PipelineActivityHistory.tsx"];
+  await page.evaluate(([activity, labels, view, automatic, history]) => {
+    const id = "a".repeat(64);
+    const objective = "camera_objects:one";
+    window.requests = [];
+    const record = { id, objective_id: objective, show_in_app: false, in_app_notification_id: null,
+      title: "Object activity", created_at: 1300, expires_at: Date.now() / 1000 + 1000, status: "CLOSE" };
+    const modules = {
+      react: React, "@toposync/plugin-api": { resolveToposyncUrl: url => "/ingress" + url },
+      "./api": { requestJson: async url => {
+        window.requests.push(url);
+        if (url.startsWith("/ingress/api/activity?")) return { occurrences: [
+          { ...record, objective_id: "other" }, { ...record, id: "../invalid" }, record,
+        ] };
+        if (url !== "/ingress/api/activity/" + id || window.denied) throw Object.assign(new Error("denied"), { status: 403 });
+        return { permissions: { manage: false }, deliveries: [], revisions: [], occurrence: {
+          ...record, coverage: {}, started_at: 1300, last_observed_at: 1301, duration_seconds: 1, revision: 1,
+          participants: { one: { id: "one", category: "cat", identification: { status: "unknown" } } },
+          evidence: { sample: { participant_id: "one", camera_id: "one", source_id: "data", position: null,
+            observed_at: 1301, clock_domain: "one", image_box: { width: 1280, height: 720, box: [18, 90, 160, 210] } } },
+          artifacts: [], enrichments: [], retention: { event_text: {}, images: {}, private_identity: {}, diagnostics: {}, video: {} },
+        }};
+      }},
+      "../../util/api": { isAbortError: () => false }, "./ActivitySequence": { ActivitySequence: () => null },
+      "../../util/i18n": { i18n: { useI18n: () => ({ locale: "en", t: (key, vars) =>
+        key === "activity.imageBox" ? JSON.stringify(vars) : key }) } },
+    };
+    function load(code) {
+      const exports = {};
+      new Function("require", "exports", code)(name => modules[name], exports);
+      return exports;
+    }
+    modules["../../util/activity"] = load(activity);
+    modules["./activityLabels"] = load(labels);
+    modules["./ActivityView"] = load(view);
+    modules["./AutomaticNotice"] = load(automatic);
+    const { PipelineActivityHistory } = load(history);
+    const root = ReactDOM.createRoot(document.querySelector("#root"));
+    ReactDOM.flushSync(() => root.render(React.createElement(PipelineActivityHistory, {
+      graph: { nodes: [{ operator: "core.record_occurrence", config: { objective_id: objective, notice: "none" } }] },
+      name: "Porch", panels: [{ id: "recording", renderOccurrence: value => React.createElement("span", { id: "recording" }, value) }],
+    })));
+  }, files.map(source));
+  assert.deepEqual(await page.evaluate(() => window.requests), []);
+  await page.locator("summary").click();
+  const open = page.getByRole("button", { name: "activity.occurrences.openNotice" });
+  await open.click();
+  assert.equal(await page.locator("#recording").textContent(), "a".repeat(64));
+  assert.match(await page.locator(".activityObservations").textContent(), /"width":1280,"height":720,"left":18,"top":90,"right":160,"bottom":210/);
+  const [list, detail] = await page.evaluate(() => window.requests);
+  assert.ok(list.startsWith("/ingress/api/activity?"));
+  const parameters = new URL(list, "https://test.invalid").searchParams;
+  assert.equal(parameters.get("in_app_only"), "false");
+  assert.equal(parameters.get("objective_id"), "camera_objects:one");
+  assert.equal(detail, "/ingress/api/activity/" + "a".repeat(64));
+  await page.getByRole("button", { name: "activity.back" }).click();
+  await page.evaluate(() => { window.denied = true; });
+  await open.click();
+  await page.getByText("activity.unavailable").waitFor();
+  assert.equal(await page.locator("#recording").count(), 0);
+});

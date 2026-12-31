@@ -25,6 +25,10 @@ function imageDrawUnavailableMessage(
   return t("core.ui.pipelines.panels.image_draw.unavailable.no_pipeline");
 }
 
+function activeVideoSource(source: CameraSourceSummary) {
+  return (!source.kind || source.kind === "video") && source.enabled !== false;
+}
+
 export function CameraSourceConfigCard(): React.ReactElement {
   const { i18n, config, onUpdateConfig, showAdvanced } = useManualPanel();
   const { camerasIndex, cameraSelectOptions, cameraSelectOptionById } = usePanelCameras();
@@ -37,14 +41,16 @@ export function CameraSourceConfigCard(): React.ReactElement {
     ? (cameraSelectOptionById.get(cameraIdInConfig) ?? { value: cameraIdInConfig, label: cameraIdInConfig })
     : null;
   const selectedCamera = (camerasIndex.cameras || []).find((camera) => String(camera.id || "").trim() === cameraIdInConfig) ?? null;
-  const sourceOptions = (selectedCamera?.sources || [])
-    .filter((source) => (String(source.kind || "video").trim().toLowerCase() || "video") === "video" && source.enabled !== false)
+  const videoCameras = cameraSelectOptions.filter(option =>
+    camerasIndex.cameras.find(camera => camera.id === option.value)?.sources?.some(activeVideoSource));
+  const videos = selectedCamera?.sources?.filter(activeVideoSource) ?? [];
+  const sourceOptions = videos
     .map((source): SelectOption => {
       const label = cameraSourceLabel(source);
       return { value: String(source.id || "").trim(), label };
     })
     .filter((option) => option.value);
-  const defaultSource = (selectedCamera?.sources || []).find((source) => source.is_default && source.enabled !== false) ?? selectedCamera?.sources?.[0] ?? null;
+  const defaultSource = videos.find(source => source.is_default) ?? videos[0] ?? null;
   const selectedSourceOption = sourceIdInConfig
     ? (sourceOptions.find((option) => option.value === sourceIdInConfig) ?? { value: sourceIdInConfig, label: sourceIdInConfig })
     : defaultSource
@@ -59,7 +65,7 @@ export function CameraSourceConfigCard(): React.ReactElement {
           noOptionsMessage={() => t("core.ui.pipelines.select.no_options")}
           loadingMessage={() => t("core.ui.pipelines.select.loading")}
           styles={pipelinesReactSelectStyles}
-          options={cameraSelectOptions}
+          options={videoCameras}
           value={selectedCameraOption}
           isClearable
           placeholder={t("core.ui.pipelines.panels.camera_source.camera_placeholder")}
@@ -72,12 +78,8 @@ export function CameraSourceConfigCard(): React.ReactElement {
                 (next as any).username = "";
                 (next as any).password = "";
                 const camera = (camerasIndex.cameras || []).find((item) => String(item.id || "").trim() === value.value);
-                const defaultSourceId = String(
-                  (camera?.sources || []).find((source) => source.is_default && source.enabled !== false)?.id ||
-                    (camera?.sources || []).find((source) => source.enabled !== false)?.id ||
-                    "",
-                ).trim();
-                (next as any).source_id = defaultSourceId;
+                const available = camera?.sources?.filter(activeVideoSource) ?? [];
+                next.source_id = (available.find(source => source.is_default) ?? available[0])?.id ?? "";
               } else {
                 (next as any).source_id = "";
               }
@@ -87,7 +89,7 @@ export function CameraSourceConfigCard(): React.ReactElement {
         />
       </label>
       <div className="pipelinesStepHint">{t("core.ui.pipelines.panels.camera_source.hint_infer")}</div>
-      {cameraSelectOptions.length === 0 ? (
+      {videoCameras.length === 0 ? (
         <div className="pipelinesStepHint">{t("core.ui.pipelines.panels.camera_source.hint_no_cameras")}</div>
       ) : null}
 

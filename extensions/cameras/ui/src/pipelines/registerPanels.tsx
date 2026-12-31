@@ -1,11 +1,15 @@
 import React from "react";
 import type { ToposyncHost } from "@toposync/plugin-api";
 import { ManualPanel } from "../../../../../frontend/packages/pipeline-ui/ManualPanel";
+import { CameraProviderPanel } from "./CameraProviderPanel";
 import * as cards from "./CameraPanels";
 import { PersonGroundConfigCard, PointingConfigCard } from "./HumanMotionPanels";
 
 export function registerCameraPanels(host: ToposyncHost) {
   const components = {
+    "camera.tracked_objects": CameraProviderPanel,
+    "camera.event_gate": CameraProviderPanel,
+    "camera.recording_reference": CameraProviderPanel,
     "camera.source": cards.CameraSourceConfigCard,
     "camera.onvif_event_source": cards.OnvifEventSourceConfigCard,
     "camera.person_ground_estimate": PersonGroundConfigCard,
@@ -24,6 +28,7 @@ export function registerCameraPanels(host: ToposyncHost) {
   for (const [operatorId, Card] of Object.entries(components)) {
     host.registerPipelineOperatorPanel({
       id: operatorId + ".panel", operatorId,
+      hideScalarFields: Card === CameraProviderPanel,
       fieldMetrics: operatorId.startsWith("camera.motion_") ? { threshold: "motion.score" } : undefined,
       render: props => <ManualPanel panel={props}><Card /></ManualPanel>,
     });

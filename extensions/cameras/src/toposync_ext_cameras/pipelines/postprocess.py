@@ -3878,6 +3878,20 @@ def _support_radius_meters(point, anchor, bbox, project, *, image_error=0.0, gro
     return radius if math.isfinite(radius) else None
 
 
+def _source_geometry_mismatch(geometry: dict, width: int | None, height: int | None) -> str | None:
+    expected_width, expected_height = geometry.get("width"), geometry.get("height")
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) and v > 1
+               for v in (width, height, expected_width, expected_height)):
+        return "metric_source_dimensions_required"
+    if not math.isclose(width / height, expected_width / expected_height, rel_tol=1e-5):
+        return "metric_source_aspect_ratio_changed"
+    content = geometry.get("content_rect") or {}
+    if (geometry.get("rotation_degrees", 0) or geometry.get("mirror_x") or geometry.get("mirror_y")
+            or (content and content != {"top_left": {"x": 0.0, "y": 0.0}, "bottom_right": {"x": 1.0, "y": 1.0}})):
+        return "metric_source_transform_requires_calibration"
+    return None
+
+
 class CameraMappingRuntime(TransformOperatorRuntime):
     def __init__(self, config: dict[str, Any], dependencies: PipelineRuntimeDependencies) -> None:
         self._config = CameraMappingConfig.model_validate(config)
@@ -4098,6 +4112,13 @@ class CameraMappingRuntime(TransformOperatorRuntime):
     async def _map_packet(self, packet: Packet, context) -> list[Packet]:
         if "passage_view" in packet.payload:
             packet = replace(packet, payload={k: v for k, v in packet.payload.items() if k != "passage_view"})
+        external = "external_observation" in packet.payload
+        if external and (packet.metadata.get("ptz_geometry_safe") is not True
+                         or (self._config.camera_id and resolve_source_device_id(packet) != self._config.camera_id)):
+            return [self._unmapped_packet(
+                packet, payload=dict(packet.payload), composition_id=self._config.composition_id,
+                reason="external_observation_geometry_unavailable", applies=True,
+            )]
         if self._config.attach_metric_camera:
             spatial = dict(packet.payload.get("spatial") or {})
             spatial["camera"] = {
@@ -4156,6 +4177,18 @@ class CameraMappingRuntime(TransformOperatorRuntime):
             item.ground_projection is not None for item in control_point_sets
         )
         source_id, source_role, source_view_id = _resolve_camera_source_scope(packet)
+        if external:
+            # The current camera pose says nothing about a remote frame. Only
+            # fixed, explicitly scoped calibrations attest the original framing.
+            width, height = resolve_media_dimensions(packet)
+            control_point_sets = tuple(
+                item for item in control_point_sets
+                if map_revision and composition_id and source_id in item.compatible_source_ids
+                and item.physical_view_id and item.physical_view_id == source_view_id
+                and item.pose_reference is None and not item.requires_pose_evidence
+                and item.ground_projection is not None
+                and _source_geometry_mismatch(item.ground_projection.source_geometry or {}, width, height) is None
+            )
         # The old inline node has no camera identity field at all. Keep it
         # backward compatible while making every calibrated view explicit.
         inline_legacy_without_scope = self._inline_control_point_sets and all(
@@ -4191,7 +4224,7 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                     payload=dict(packet.payload),
                     composition_id=composition_id,
                     reason="no_matching_calibrated_view",
-                    applies=has_ground_projection or self._prepared_mapping is not None,
+                    applies=external or has_ground_projection or self._prepared_mapping is not None,
                 )
             ]
 
@@ -4484,10 +4517,6 @@ class CameraMappingRuntime(TransformOperatorRuntime):
         source_failure = None
         if projection is not None:
             geometry = projection.source_geometry or {}
-            content = geometry.get("content_rect") or {}
-            if (geometry.get("rotation_degrees", 0) or geometry.get("mirror_x") or geometry.get("mirror_y")
-                or (content and content != {"top_left": {"x": 0.0, "y": 0.0}, "bottom_right": {"x": 1.0, "y": 1.0}})):
-                source_failure = "metric_source_transform_requires_calibration"
             width, height = resolve_media_dimensions(packet)
             vision_size = (packet.payload.get("vision") or {}).get("pose_source_size")
             source_size = vision_size if vision_size is not None else (width, height)
@@ -4500,11 +4529,7 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                 width, height = source_size
             else:
                 width, height = None, None
-            expected_width, expected_height = geometry.get("width"), geometry.get("height")
-            if not all(isinstance(v, (int, float)) and math.isfinite(v) and v > 1 for v in (width, height, expected_width, expected_height)):
-                source_failure = "metric_source_dimensions_required"
-            elif not math.isclose(width / height, expected_width / expected_height, rel_tol=1e-5):
-                source_failure = "metric_source_aspect_ratio_changed"
+            source_failure = _source_geometry_mismatch(geometry, width, height)
             selected = selection.control_point_set
             if selected.pose_reference is not None or selected.requires_pose_evidence:
                 pose = packet.payload.get(self._config.pose_state_field) or {}

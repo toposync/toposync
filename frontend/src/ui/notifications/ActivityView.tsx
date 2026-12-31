@@ -1,8 +1,9 @@
 import React, { useEffect, useId, useRef, useState } from "react";
-import type { Notification } from "@toposync/plugin-api";
+import type { Notification, NotificationDetailPanel } from "@toposync/plugin-api";
 import { i18n } from "../../util/i18n";
 import { isAbortError } from "../../util/api";
 import { activityError, activityIdentifier, activityUrl, changeActivity, getActivity, participantEvidence, type ActivityDetail } from "../../util/activity";
+import { ActivityEvidenceMap } from "./ActivityEvidenceMap";
 import { ActivitySequence } from "./ActivitySequence";
 import { activityDate, activityMeasure, activityNumber, activityOriginLabels, activitySourceLabel, activityState, type RecordedSource } from "./activityLabels";
 
@@ -24,16 +25,19 @@ export function ActivitySummary({ notification }: { notification: Notification }
   }) : status}</span>;
 }
 
-export function ActivityView({ notification, expectPhoto, sources }: {
-  notification: Notification; expectPhoto?: boolean; sources?: RecordedSource[];
-}) {
+type ActivityViewProps =
+  | { notification: Notification; expectPhoto?: boolean; sources?: RecordedSource[]; occurrenceId?: never; panels?: never }
+  | { notification?: never; occurrenceId: string; panels: NotificationDetailPanel[]; expectPhoto?: never; sources?: never };
+
+export function ActivityView({ notification, occurrenceId, panels, expectPhoto, sources }: ActivityViewProps) {
   const { t, locale } = i18n.useI18n();
-  const identifier = activityIdentifier(notification);
-  const revision = (notification.payload as { occurrence_revision?: number } | undefined)?.occurrence_revision;
+  const identifier = notification ? activityIdentifier(notification) : occurrenceId;
+  const revision = (notification?.payload as { occurrence_revision?: number } | undefined)?.occurrence_revision;
   const [refresh, setRefresh] = useState(0);
-  const key = `${identifier}:${notification.updatedAt}:${revision}:${refresh}`;
+  const key = `${identifier}:${notification?.updatedAt}:${revision}:${refresh}`;
   const [view, setView] = useState<View>({ key, data: null, error: null });
   const [selected, setSelected] = useState("");
+  const [mapSample, setMapSample] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [confirmation, setConfirmation] = useState<"delete" | "revoke" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -102,6 +106,7 @@ export function ActivityView({ notification, expectPhoto, sources }: {
   useEffect(() => () => mutation.current?.abort(), [identifier]);
   useEffect(() => { if (confirmation) confirmButton.current?.focus(); }, [confirmation]);
   useEffect(() => { setPage(0); }, [selected, identifier]);
+  useEffect(() => { setMapSample(null); }, [selected, identifier, page]);
 
   const apply = async () => {
     if (!data || !identifier || !confirmation || busy) return;
@@ -138,7 +143,7 @@ export function ActivityView({ notification, expectPhoto, sources }: {
   const origins = activityOriginLabels(t, occurrence, sources);
   const visit = occurrence.visit_update_sequence !== undefined;
   const offset = occurrence.last_observed_at - occurrence.started_at;
-  return <section className="activityView" lang={locale} aria-busy={previousVisit && !error} aria-label={t("activity.title")} data-occurrence-id={identifier} data-notification-id={notification.id}>
+  return <section className="activityView" lang={locale} aria-busy={previousVisit && !error} aria-label={t("activity.title")} data-occurrence-id={identifier} data-notification-id={notification?.id}>
     <h3>{t("activity.title")} · {activityState(t, occurrence)}</h3>
     {origins.all.length > 0
       ? <p>{t("activity.visitOrigins", { names: origins.all.join(", ") })}
@@ -154,11 +159,15 @@ export function ActivityView({ notification, expectPhoto, sources }: {
     {identifier && <ActivitySequence key={`${identifier}:${participant?.id || "group"}`} identifier={identifier} participant={participant?.id || ""}
       observedEnd={occurrence.last_observed_at} clockDomain={occurrence.clock_domain} expectPhoto={expectPhoto}
       evidence={occurrence.evidence} sources={sources} />}
+    {occurrenceId && occurrenceId === occurrence.id && panels?.map(panel =>
+      <React.Fragment key={panel.id}>{panel.renderOccurrence?.(occurrenceId)}</React.Fragment>)}
     {occurrence.coverage.samples_truncated && <p role="status">{t("activity.sampleLimit")}</p>}
     {occurrence.coverage.gaps && (!occurrence.coverage.samples_truncated || occurrence.duration_status === "interrupted")
       && <p>{t("activity.gap")}</p>}
     {!occurrence.enrichment_allowed && <p>{t("activity.revoked")}</p>}
-    <details open={participants.length > 1 || undefined}><summary>{t("activity.moreDetails")}</summary>
+    <details open={participants.length > 1 || undefined} onToggle={event => {
+      if (!event.currentTarget.open) setMapSample(null);
+    }}><summary>{t("activity.moreDetails")}</summary>
     <p className="muted">{t("activity.coverage")}</p>
     <div className="notificationDetailsGrid">
       {occurrence.duration_status !== "partial" && <div className="notificationDetailField">{occurrence.duration_seconds === null ? t(occurrence.duration_status === "interrupted" ? "activity.duration_interrupted" : "activity.incomparable")
@@ -169,7 +178,7 @@ export function ActivityView({ notification, expectPhoto, sources }: {
     <h4>{t("activity.participants")}</h4>
     {!participants.length && <p>{t("activity.empty")}</p>}
     <div className="activityParticipants">{participants.length > 1 && <button type="button" className="notificationDetailField" aria-pressed={selected === "__group__"} onClick={() => setSelected("__group__")}>{t("activity.group")}</button>}{participants.map((item, index) => <button key={item.id} type="button" className="notificationDetailField" aria-pressed={participant?.id === item.id} onClick={() => setSelected(item.id)}>
-      <strong>{name(item, index)}</strong><span>{t(`activity.${item.identification.status === "recognized" ? item.identification.provenance === "human" ? "human" : "automatic" : item.identification.status === "unavailable" ? "identity_unavailable" : item.identification.status}`, {}, t("activity.unknown"))}</span>
+      <strong>{name(item, index)}</strong>{item.category && <span>{item.category}</span>}<span>{t(`activity.${item.identification.status === "recognized" ? item.identification.provenance === "human" ? "human" : "automatic" : item.identification.status === "unavailable" ? "identity_unavailable" : item.identification.status}`, {}, t("activity.unknown"))}</span>
     </button>)}</div>
     <h4>{t("activity.trajectory")}{participant ? ` · ${name(participant, participants.indexOf(participant))}` : ""}</h4>
     {!samples.length ? <p>{t("activity.no_evidence")}</p> : <>
@@ -177,7 +186,15 @@ export function ActivityView({ notification, expectPhoto, sources }: {
         <strong>{activitySourceLabel(t, sample, sources)}</strong>
         {sample.gap && <span>{t("activity.gap")}</span>}
         <span>{sample.position ? t("activity.position", { x: number(sample.position[0]), z: number(sample.position[1]) }) : t("activity.no_position")}</span>
+        {sample.image_box ? <span>{t("activity.imageBox", {
+          width: sample.image_box.width, height: sample.image_box.height, left: sample.image_box.box[0],
+          top: sample.image_box.box[1], right: sample.image_box.box[2], bottom: sample.image_box.box[3],
+        })}</span> : sample.image_box_reason && <span>{t(`activity.${sample.image_box_reason}`)}</span>}
         {sample.position && <span>{sample.position_error_metres === null ? t("activity.unknown_uncertainty") : t("activity.uncertainty", { metres: activityMeasure(t, locale, sample.position_error_metres, "metre") })}</span>}
+        {sample.position && sample.coordinate_reference && sample.mapping_revision && <ActivityEvidenceMap
+          key={JSON.stringify([occurrence.id, identifier, sample.mapping_revision, sample.coordinate_reference, sample.position])}
+          occurrenceId={occurrence.id} evidenceId={identifier} sample={sample}
+          open={mapSample === identifier} onToggle={() => setMapSample(current => current === identifier ? null : identifier)} />}
         {occurrence.artifacts.filter(item => item.evidence_id === identifier && item.image_href).map(item => <a key={item.id} href={item.image_href!} download>{t("activity.retained_image", { name: item.name })} · {t("activity.expires", { date: date(item.expires_at) })}</a>)}
         <details><summary>{t("activity.details")}</summary><small>{identifier}<br />{sample.camera_id} · {sample.source_id}<br />{t("activity.observed", { seconds: seconds(sample.observed_at) })} · {t("activity.clock", { clock: sample.clock_domain })}<br />{t("activity.coordinates", { reference: sample.coordinate_reference || "—", revision: sample.mapping_revision || "—" })}</small></details>
       </li>)}</ol>

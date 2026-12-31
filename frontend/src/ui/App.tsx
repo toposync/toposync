@@ -66,6 +66,7 @@ import {
 } from "../util/theme";
 import { collectionPath, getPreviousPathname, navigate, replace, usePathname, useSearch } from "./router";
 import { Viewport2D } from "./Viewport2D";
+import { ActivityMapElementTypes } from "./notifications/ActivityEvidenceMap";
 import { NavigableViewport } from "./NavigableViewport";
 import { ImageMaskEditor } from "./screens/pipelines/editor/panels/ImageDrawModals";
 import { CropRectangleDrawModal } from "./screens/pipelines/editor/panels/ImageDrawModals";
@@ -1576,6 +1577,7 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
 
   return (
     <StreamingAvailabilityContext.Provider value={streamingAvailability}>
+    <ActivityMapElementTypes.Provider value={elementTypesById}>
     <ConfigurationNotice key={authUser?.id ?? authMode} />
     <ExtensionActivationNotice {...notice} />
     <div className="appShell" tabIndex={-1}>
@@ -1608,6 +1610,7 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
             : openProcessingServersSettings()}
           operatorPanels={pipelineOperatorPanelsByOperatorId}
           reviewPanels={Object.values(pipelineReviewPanels)}
+          notificationDetailPanels={Object.values(notificationDetailPanelsById)}
           assistants={Object.values(settingsPanelsById).filter(panel => panel.pipelineAssistant)}
         />
       ) : normalizedPathname.startsWith("/settings/processing-servers") ? (
@@ -1800,6 +1803,7 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
         </div>
       )}
     </div>
+    </ActivityMapElementTypes.Provider>
     </StreamingAvailabilityContext.Provider>
   );
 }

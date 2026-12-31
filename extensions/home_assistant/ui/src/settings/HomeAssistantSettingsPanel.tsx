@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 
 import type { SettingsPanel, ToposyncHost } from "@toposync/plugin-api";
 
+import { CameraEventBindings, type CameraBinding } from "./CameraEventBindings";
 import { HOME_ASSISTANT_EXTENSION_ID } from "../constants";
 import { fetchHomeAssistantServers } from "../api/homeAssistantApi";
 import { createUniqueId, isValidUrl, readHomeAssistantServers } from "../parsing";
@@ -40,7 +41,9 @@ function serverLabel(server: { id: string; name: string; host: string }): string
 }
 
 function HomeAssistantSettings({ i18n, settings, updateSettings }: HomeAssistantSettingsProps): React.ReactElement {
-  const { t } = i18n.useI18n();
+  const { t, locale } = i18n.useI18n();
+  const text = (pt: string, en: string) => locale.startsWith("pt") ? pt : en;
+  const bindings: CameraBinding[] = Array.isArray(settings.camera_event_bindings) ? settings.camera_event_bindings : [];
   const servers = useMemo(() => readHomeAssistantServers(settings), [settings]);
   const [backendServers, setBackendServers] = useState<HomeAssistantServerPublic[]>([]);
   const [backendServersError, setBackendServersError] = useState<string | null>(null);
@@ -115,6 +118,7 @@ function HomeAssistantSettings({ i18n, settings, updateSettings }: HomeAssistant
 
   const activeServer = activeServerId ? servers.find((server) => server.id === activeServerId) ?? null : null;
 
+  const hasBindings = bindings.some(binding => binding.server_id === activeServer?.id);
   return (
     <div>
       <div className="card">
@@ -278,6 +282,7 @@ function HomeAssistantSettings({ i18n, settings, updateSettings }: HomeAssistant
                   <button
                     className={confirmDeleteServerId === activeServer.id ? "dangerButton" : "iconButton iconButtonDanger"}
                     type="button"
+                    disabled={hasBindings}
                     aria-label={t("core.actions.delete")}
                     title={t("core.actions.delete")}
                     onClick={() => {
@@ -294,6 +299,8 @@ function HomeAssistantSettings({ i18n, settings, updateSettings }: HomeAssistant
                       <i className="fa-solid fa-trash" aria-hidden="true" />
                     )}
                   </button>
+                  {hasBindings && <span className="settingsDescription">{text("Remova os vínculos de câmera antes de excluir o servidor.",
+                    "Remove camera bindings before deleting this server.")}</span>}
                 </div>
               </div>
 
@@ -358,6 +365,10 @@ function HomeAssistantSettings({ i18n, settings, updateSettings }: HomeAssistant
           )}
         </div>
       </div>
+      <div className="sectionDivider" />
+      <CameraEventBindings bindings={bindings} text={text}
+        servers={(supervisorManaged ? managedServers : servers).map(server => ({ id: server.id, label: serverLabel(server) }))}
+        onChange={camera_event_bindings => updateSettings({ camera_event_bindings })} />
     </div>
   );
 }

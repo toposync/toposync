@@ -5,7 +5,7 @@ export type CameraIngestMode = "centralized" | "runtime_local" | "direct";
 export type CameraControlType = "onvif" | "none";
 export type CameraSourceKind = "video" | "audio" | "data";
 export type CameraSourceRole = "main" | "sub" | "zoom" | "custom";
-export type CameraSourceOriginType = "onvif_profile" | "rtsp";
+export type CameraSourceOriginType = "onvif_profile" | "rtsp" | "data";
 
 export type CameraIngestConfig = {
   mode: CameraIngestMode;
@@ -466,6 +466,8 @@ export type CameraContextsResponse = {
 };
 
 export type CameraPipelinePreset =
+  | "external_objects"
+  | "event_detection"
   | "visual_state"
   | "audio_anomaly"
   | "area_presence"
@@ -506,6 +508,13 @@ export type CameraPipelinesResponse = {
 };
 
 export type CameraPipelinePresetRequest = {
+  provider_id?: string;
+  binding_id?: string;
+  classes?: string[];
+  signals?: string[];
+  min_long_px?: number;
+  min_short_px?: number;
+  recording_reference?: boolean;
   onvif_optimization?: CameraOnvifOptimization;
   preset: CameraPipelinePreset;
   audio_baseline?: { reference: string; rms: number };

@@ -9,6 +9,7 @@ from typing import Callable
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 
+from .access import authorize_pipeline
 from .demands import pipeline_result_keys
 from .inspection import InspectionProjectionStale, InspectionSnapshot, InspectionVisual, PipelineInspectionStore, pipeline_inspection_revision
 from .operators_sinks import _encode_image_bytes
@@ -102,6 +103,8 @@ async def checked_inspection(request: Request, token: str | None = None, pipelin
             raise HTTPException(404, "inspection_session_expired")
         name = session.pipeline if session else pipeline_name
         pipeline = await request.app.state.config_store.get_pipeline(name)
+        if pipeline is not None:
+            await authorize_pipeline(request, pipeline)
         # Configuration reads can suspend across a permission or session change.
         if authorize(request) != owner:
             raise HTTPException(403, "inspection_owner_changed")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import keyword
 import json
 import logging
@@ -17,7 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable, Literal, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator
@@ -83,6 +84,13 @@ class Composition(BaseModel):
     name: str
     elements: list[CompositionElement] = Field(default_factory=list)
     meta: dict[str, Any] = Field(default_factory=dict)
+
+
+def composition_revision(composition: Composition) -> str:
+    """Canonical revision shared by persisted observations and the composition reader."""
+    return hashlib.sha256(
+        json.dumps(composition.model_dump(), sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
 
 
 class InstallationTimezone(BaseModel):
@@ -527,6 +535,10 @@ def _build_config(
 @dataclass(slots=True)
 class _SettingsPreview:
     config: AppConfig | None
+
+
+class SettingsConfirmation(Protocol):
+    async def __call__(self, *, drafts: list[Pipeline] | None = None) -> None: ...
 
 
 class ConfigStore:
@@ -988,26 +1000,36 @@ class ConfigStore:
     async def preview_settings(
         self, settings: AppSettings | None, *,
         preserve_extension_settings: Callable[[str], bool],
-    ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+        expected_config: AppConfig | None = None,
+    ) -> AsyncIterator[SettingsConfirmation]:
         """Prepare operators against an isolated snapshot. Publish only on explicit commit."""
         current = await self.require_writable()
+        if expected_config is not None and current is not expected_config:
+            raise ConfigRevisionConflictError()
         candidate = current if settings is None else self._with_settings(
             current, settings, preserve_extension_settings, True,
         )
         preview = _SettingsPreview(candidate.model_copy(deep=True))
         token = self._preview.set(preview)
 
-        async def confirm() -> None:
+        async def confirm(*, drafts: list[Pipeline] | None = None) -> None:
             if preview.config is None or preview.config != candidate:
                 raise ConfigRevisionConflictError()
+            proposed = candidate
+            if drafts:
+                proposed = _build_config(candidate)
+                for draft in drafts:
+                    pipeline = Pipeline.model_validate(draft.model_dump())
+                    self.validate_pipeline_draft(pipeline, proposed)
+                    proposed.pipelines.append(pipeline)
             # Only the commit task can write. Tasks spawned by prepare keep their
             # read-only view until publication, then follow the live store.
             self._preview.set(None)
             async with self._writable_config() as latest:
                 if latest is not current:
                     raise ConfigRevisionConflictError()
-                if candidate.settings != current.settings:
-                    await self._persist_locked(candidate)
+                if drafts or candidate.settings != current.settings:
+                    await self._persist_locked(proposed)
                 preview.config = None
 
         try:
@@ -1306,6 +1328,24 @@ class ConfigStore:
         cfg = await self.get_config()
         return next((p for p in cfg.pipelines if p.name == name), None)
 
+    @staticmethod
+    def _check_new_pipeline_name(pipeline: Pipeline, pipelines: list[Pipeline]) -> None:
+        if any(existing.name == pipeline.name for existing in pipelines):
+            raise PipelineAlreadyExistsError(f"Pipeline already exists: {pipeline.name}")
+        display_name = pipeline.display_name or pipeline.name
+        if any((existing.display_name or existing.name) == display_name for existing in pipelines):
+            raise PipelineAlreadyExistsError(f"Pipeline already exists: {display_name}")
+
+    def validate_pipeline_draft(self, pipeline: Pipeline, config: AppConfig) -> None:
+        """Allow only new, disabled manual graphs alongside a settings change."""
+        self._require_manual_pipeline(pipeline, config)
+        meta = pipeline.graph.get("meta", {})
+        if pipeline.enabled or pipeline.editor_mode == "python" or pipeline.python_source:
+            raise PipelineValidationError("A draft must be a disabled graph")
+        if meta.get("automatic") or meta.get("result_consumer"):
+            raise PipelineValidationError("A draft cannot claim managed ownership")
+        self._check_new_pipeline_name(pipeline, config.pipelines)
+
     async def create_pipeline(self, pipeline: Pipeline, *, result_binding: bool = False) -> Pipeline:
         snapshot = await self.require_writable()
         self._require_manual_pipeline(pipeline, snapshot)
@@ -1313,13 +1353,7 @@ class ConfigStore:
             raise PipelineValidationError("Result consumer ownership is managed by the result API")
         await self.validate_pipeline_activation(pipeline, config=snapshot)
         async with self._writable_config(expected=snapshot) as cfg:
-            if any(existing.name == pipeline.name for existing in cfg.pipelines):
-                raise PipelineAlreadyExistsError(f"Pipeline already exists: {pipeline.name}")
-            if any(
-                (existing.display_name or existing.name) == (pipeline.display_name or pipeline.name)
-                for existing in cfg.pipelines
-            ):
-                raise PipelineAlreadyExistsError(f"Pipeline already exists: {pipeline.display_name or pipeline.name}")
+            self._check_new_pipeline_name(pipeline, cfg.pipelines)
             cfg2 = _build_config(cfg, pipelines=[*cfg.pipelines, pipeline])
             cfg2 = _normalize_config(cfg2)
             await self._persist_locked(cfg2)

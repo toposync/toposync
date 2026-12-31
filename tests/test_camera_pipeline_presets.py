@@ -307,6 +307,7 @@ def _create_client(
     monkeypatch: pytest.MonkeyPatch,
     *,
     patch_model_readiness: bool = True,
+    include_vision: bool = True,
     include_ptz_attention: bool = False,
     include_ai: bool = False,
 ) -> TestClient:
@@ -328,10 +329,9 @@ def _create_client(
             "_collect_camera_preset_processing_status",
             _ready_detection_models,
         )
-    entry_points = [
-        _ExtensionEntryPoint("toposync_ext_cameras.plugin:CamerasExtension"),
-        _ExtensionEntryPoint("toposync_ext_vision.plugin:VisionExtension"),
-    ]
+    entry_points = [_ExtensionEntryPoint("toposync_ext_cameras.plugin:CamerasExtension")]
+    if include_vision:
+        entry_points.append(_ExtensionEntryPoint("toposync_ext_vision.plugin:VisionExtension"))
     if include_ptz_attention:
         entry_points.append(
             _ExtensionEntryPoint(
@@ -2179,3 +2179,232 @@ def test_preset_focus_catalog_matches_preview_and_creation(tmp_path, monkeypatch
             **options, "preset": "people_individual", "enable_ptz_attention": False,
         })
         assert normal.status_code == 200, normal.text
+
+
+def _register_recipe_provider(client: TestClient) -> None:
+    from toposync.runtime.camera_providers import register_camera_provider
+
+    async def validate(*, camera_id, source_id, binding_id, capability):
+        return (camera_id == "cam1" and source_id in {"main", "observations"} and binding_id == "door"
+                and capability in {"subscribe_objects", "read_signal", "recording_reference"})
+
+    async def unused(**_kwargs):
+        pytest.fail("Recipe preparation must not open video or subscribe to live events")
+
+    register_camera_provider(
+        client.app.state.services, provider_id="org.example.events", validate_binding=validate,
+        subscribe_objects=unused, read_signal=unused, recording_reference=unused,
+    )
+
+
+def _observation_camera() -> dict[str, Any]:
+    return {
+        "id": "cam1", "name": "Entrada", "control": {"type": "none"},
+        "sources": [{"id": "observations", "kind": "data", "view_id": "wide", "origin": {"type": "data"}}],
+    }
+
+
+def test_external_recipe_previews_and_persists_data_source_without_video_or_model(tmp_path, monkeypatch):
+    async def forbidden(*_args, **_kwargs):
+        pytest.fail("External observations require no local model")
+
+    with _create_client(tmp_path, monkeypatch, patch_model_readiness=False) as client:
+        monkeypatch.setattr(cameras_plugin_mod, "_ensure_camera_preset_detection_model_ready", forbidden)
+        _register_recipe_provider(client)
+        response = client.patch("/api/settings/extensions/com.toposync.cameras", json={
+            "devices": [_observation_camera()],
+        })
+        assert response.status_code == 200, response.text
+        route = "/api/cameras/cameras/cam1/pipelines"
+        body = {
+            "preset": "external_objects", "provider_id": "org.example.events", "binding_id": "door",
+            "source_id": "observations", "classes": ["Person", "cat", "dog", "cat"], "enabled": True,
+        }
+        preview = client.post(route + "/presets/preview", json=body)
+        assert preview.status_code == 200, preview.text
+        proposed = preview.json()["pipeline"]
+        assert client.get(route).json()["pipelines"] == []
+        assert _operator_ids(proposed) == [
+            "camera.tracked_objects", "vision.tracked_object_activity", "core.record_occurrence",
+        ]
+        assert _node_config(proposed, "camera.tracked_objects")["classes"] == ["person", "cat", "dog"]
+        edges = proposed["graph"]["edges"]
+        assert all(edge["queue"]["drop_policy"] == "block" for edge in edges)
+        assert all(edge["lifecycle"]["compact_updates"] is False for edge in edges)
+        sink = _node_config(proposed, "core.record_occurrence")
+        assert sink["captures_enabled"] is sink["enrich"] is False
+        assert sink["notice"] == "none"
+        assert sink["scope"] == {"camera_ids": ["cam1"]}
+        assert _node_config(proposed, "vision.tracked_object_activity") == {
+            key: sink[key] for key in ("objective_id", "kind", "scope")
+        }
+
+        response = client.post(route + "/presets", json=body)
+        assert response.status_code == 200, response.text
+        saved = client.get("/api/pipelines/" + response.json()["pipeline_name"]).json()
+        assert proposed["graph"] == saved["graph"]
+        assert proposed["enabled"] is saved["enabled"] is False
+        assert client.get(route).json()["pipelines"][0]["source_ids"] == ["observations"]
+        for change, status in [
+            ({"preset": "event_detection"}, 409),
+            ({"processing_server_id": "remote"}, 409),
+            ({"binding_id": "other"}, 409),
+            ({"provider_id": "org.example.uninstalled"}, 409),
+            ({"classes": []}, 422),
+            ({"signals": ["person"]}, 422),
+        ]:
+            assert client.post(route + "/presets/preview", json={**body, **change}).status_code == status
+
+
+def test_external_recipe_maps_only_a_compatible_source_and_can_link_recording(tmp_path, monkeypatch):
+    with _create_client(tmp_path, monkeypatch) as client:
+        _register_recipe_provider(client)
+        response = client.patch("/api/settings/extensions/com.toposync.cameras", json={
+            "devices": [_observation_camera()],
+        })
+        assert response.status_code == 200, response.text
+        _add_mapped_composition(client)
+        route = "/api/cameras/cameras/cam1/pipelines/presets/preview"
+        body = {
+            "preset": "external_objects", "provider_id": "org.example.events", "binding_id": "door",
+            "source_id": "observations", "classes": ["dog"], "composition_id": "yard", "recording_reference": True,
+        }
+        space = client.get("/api/composition").json()
+        props = space["elements"][0]["props"]
+        points = props.pop("control_point_sets")[0]["control_points"]
+        scope = {
+            "compatible_source_ids": ["observations"], "compatible_roles": ["custom"], "physical_view_id": "other",
+        }
+        corners = ("top_left", "top_right", "bottom_right", "bottom_left")
+        props["calibrated_views"] = [{
+            "id": "door", "stream_scope": scope,
+            "projection_model": {
+                "type": "image_quad_on_world",
+                "world_quad": {corner: point["world"] for corner, point in zip(corners, points, strict=True)},
+            },
+        }]
+        assert client.put("/api/composition", json=space).status_code == 200
+        assert client.post(route, json=body).status_code == 409
+        scope["physical_view_id"] = "wide"
+        assert client.put("/api/composition", json=space).status_code == 200
+        response = client.post(route, json=body)
+        assert response.status_code == 200, response.text
+        pipeline = response.json()["pipeline"]
+        assert _operator_ids(pipeline) == [
+            "camera.tracked_objects", "camera.camera_mapping", "vision.tracked_object_activity",
+            "camera.recording_reference", "core.record_occurrence",
+        ]
+        assert _node_config(pipeline, "camera.recording_reference") == {
+            "provider_id": "org.example.events", "binding_id": "door",
+        }
+        assert _node_config(pipeline, "camera.camera_mapping")["composition_id"] == "yard"
+
+
+def test_event_detection_recipe_uses_bound_signal_and_available_local_categories(tmp_path, monkeypatch):
+    with _create_client(tmp_path, monkeypatch) as client:
+        _register_recipe_provider(client)
+        _configure_camera(client)
+        _add_mapped_composition(client)
+        route = "/api/cameras/cameras/cam1/pipelines/presets/preview"
+        body = {
+            "preset": "event_detection", "provider_id": "org.example.events", "binding_id": "door",
+            "source_id": "main", "classes": ["dog", "cat"], "enabled": True,
+        }
+        assert client.post(route, json={**body, "classes": ["box"]}).status_code == 422
+        response = client.post(route, json=body)
+        assert response.status_code == 200, response.text
+        pipeline = response.json()["pipeline"]
+        assert _operator_ids(pipeline) == [
+            "camera.event_gate", "camera.source", "vision.detect", "vision.track", "camera.frame_occurrence",
+            "vision.activity_evidence", "core.record_occurrence",
+        ]
+        assert _node_config(pipeline, "camera.event_gate")["signals"] == ["motion"]
+        assert _node_config(pipeline, "camera.event_gate")["fail_open"] is False
+        assert _edge_config(pipeline, "gate", "source")["to"]["port"] == "gate"
+        assert _node_config(pipeline, "camera.source")["gate_min_observation_seconds"] == 5.0
+        assert _node_config(pipeline, "vision.detect")["categories"] == ["dog", "cat"]
+        assert _node_config(pipeline, "camera.frame_occurrence")["categories"] == ["dog", "cat"]
+        assert pipeline["enabled"] is False
+
+        response = client.post(route, json={
+            **body, "signals": ["pet"], "min_short_px": 30, "composition_id": "yard",
+            "recording_reference": True,
+        })
+        assert response.status_code == 200, response.text
+        pipeline = response.json()["pipeline"]
+        assert _operator_ids(pipeline) == [
+            "camera.event_gate", "camera.source", "vision.detect", "vision.filter_size",
+            "camera.camera_mapping", "vision.track", "camera.frame_occurrence",
+            "vision.activity_evidence", "camera.recording_reference", "core.record_occurrence",
+        ]
+        assert _node_config(pipeline, "camera.event_gate")["signals"] == ["pet"]
+        assert _node_config(pipeline, "vision.filter_size") == {"min_long_px": 0, "min_short_px": 30}
+
+
+def test_object_recipe_preparation_uses_candidate_without_mutating_or_persisting_it(tmp_path, monkeypatch):
+    from fastapi import Request
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        store = client.app.state.config_store
+        before = client.portal.call(store.get_config)
+        candidate = before.model_copy(deep=True)
+        candidate.settings.extensions["com.toposync.cameras"] = {"devices": [_observation_camera()]}
+        original = candidate.model_copy(deep=True)
+
+        async def prepare():
+            return await client.app.state.services.call(
+                "cameras.pipelines.prepare", request=Request({"type": "http", "app": client.app}),
+                candidate=candidate, camera_id="cam1", recipe={
+                    "preset": "external_objects", "provider_id": "org.example.import",
+                    "source_id": "observations", "classes": ["cat"], "enabled": True,
+                },
+            )
+
+        prepared = client.portal.call(prepare)
+        assert prepared.enabled is False
+        assert prepared.graph["nodes"][0]["config"]["source_id"] == "observations"
+        assert candidate == original
+        assert client.portal.call(store.get_config) == before
+
+
+def test_hybrid_object_classes_cannot_overlap():
+    from toposync_ext_cameras.object_recipes import validate_disjoint_classes
+
+    validate_disjoint_classes(["person"], ["cat", "dog"])
+    with pytest.raises(ValueError, match="category"):
+        validate_disjoint_classes(["person"], [" cat ", "PERSON"])
+
+
+def test_external_recipe_requires_vision_but_does_not_require_a_detector(tmp_path, monkeypatch):
+    with _create_client(tmp_path, monkeypatch, include_vision=False, patch_model_readiness=False) as client:
+        _configure_camera(client)
+        _register_recipe_provider(client)
+        response = client.post("/api/cameras/cameras/cam1/pipelines/presets/preview", json={
+            "preset": "external_objects", "provider_id": "org.example.events",
+            "binding_id": "door", "source_id": "main", "classes": ["person"],
+        })
+        assert response.status_code == 409
+        assert "Install Vision" in response.json()["detail"]
+
+
+def test_external_recipe_checks_provider_use_before_resolving_binding(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    with _create_client(tmp_path, monkeypatch) as client:
+        _configure_camera(client)
+        authorize = client.app.state.auth.authorize
+
+        def deny_provider(*args, **kwargs):
+            if kwargs.get("action") == "core:extension:use" and kwargs.get("resource_selector") == "org.example.events":
+                raise HTTPException(403, "Extension denied")
+            return authorize(*args, **kwargs)
+
+        monkeypatch.setattr(client.app.state.auth, "authorize", deny_provider)
+        route = "/api/cameras/cameras/cam1/pipelines/presets"
+        body = {
+            "preset": "external_objects", "provider_id": "org.example.events",
+            "binding_id": "door", "source_id": "main", "classes": ["person"],
+        }
+        assert client.post(route + "/preview", json=body).status_code == 403
+        assert client.post(route, json=body).status_code == 403
+        assert client.get("/api/cameras/cameras/cam1/pipelines").json()["pipelines"] == []

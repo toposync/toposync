@@ -11,6 +11,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..config_store import composition_revision
 from .access import NotificationAccess
 from .occurrences import OccurrenceConflict
 
@@ -172,6 +173,35 @@ def install_activity_routes(app: FastAPI) -> None:
             raise HTTPException(404, "Evidence unavailable")
         response.headers["Cache-Control"] = "private, no-store"
         return {"id": evidence_id, "kind": "observation_metadata", "evidence": value}
+
+    @router.get("/{identifier}/evidence/{evidence_id}/map")
+    async def evidence_map(request: Request, response: Response, identifier: str, evidence_id: str):
+        """Locate immutable evidence only on the exact composition that projected it."""
+        _, document = await visible(request, identifier)
+        sample = document["evidence"].get(evidence_id)
+        if not sample or sample.get("position") is None:
+            raise HTTPException(404, "Mapped observation unavailable")
+        access = NotificationAccess(request)
+        access.principal("core:compositions:read")
+        store = request.app.state.config_store
+        config = await store.get_config()
+        composition = next((item for item in config.compositions if item.id == sample["coordinate_reference"]), None)
+        if composition is None:
+            raise HTTPException(404, "Composition unavailable")
+        try:
+            revision = await asyncio.to_thread(composition_revision, composition)
+        except (TypeError, ValueError):
+            raise HTTPException(409, "Composition revision unavailable") from None
+        if revision != sample.get("mapping_revision"):
+            raise HTTPException(409, "Composition changed since the observation")
+        _, current = await visible(request, identifier)
+        if current["evidence"].get(evidence_id) != sample or await store.get_config() is not config:
+            raise HTTPException(409, "Observation or composition changed")
+        access.principal("core:compositions:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        return {"composition_id": composition.id, "map_revision": revision,
+                "elements": [element.model_dump(mode="json") for element in composition.elements],
+                "position": sample["position"]}
 
     @router.get("/{identifier}/manifest")
     async def manifest(request: Request, identifier: str):

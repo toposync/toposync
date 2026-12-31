@@ -46,6 +46,7 @@ class StateFeed:
         self.generation = _next_generation()
         self._sequence = 0
         self._records: dict[str, Observation] = {}
+        self._refresh_locks: dict[str, asyncio.Lock] = {}
         self.subscribers: set[Subscription] = set()
         self.listener: asyncio.Task | None = None
         self.closed = False
@@ -112,6 +113,18 @@ class StateFeed:
             meta["last_known_state"] = record.last_known_state
         payload = record.value if remaining else {"state": "unavailable"}
         return {**payload, "entity_id": entity_id, "toposync": meta}
+
+    async def refresh_shared(self, entity_id: str) -> None:
+        # Concurrent bindings share the same ordered observation, including failures.
+        lock = self._refresh_locks.setdefault(entity_id, asyncio.Lock())
+        sequence = self.project(entity_id)["toposync"]["sequence"]
+        async with lock:
+            if self.project(entity_id)["toposync"]["sequence"] == sequence:
+                ticket = self.reserve()
+                try:
+                    await asyncio.wait_for(self._refresh(entity_id, ticket, renew=True), timeout=2.5)
+                except TimeoutError:
+                    self.publish(entity_id, ticket, reason="request_failed")
 
     def refresh(self, entity_id: str, *, force: bool = False, renew: bool = False):
         return self._refresh(entity_id, self.reserve(), force=force, renew=renew)

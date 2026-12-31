@@ -30,12 +30,28 @@ class PipelineRead(Pipeline):
         return cls(**pipeline.model_dump(), revision=pipeline_revision(pipeline))
 
 
+def preserve_import_origin(pipeline: Pipeline, previous: Pipeline | None = None) -> None:
+    """Only an import transaction can assign provenance. Editors may omit metadata."""
+    submitted = pipeline.graph.get("meta", {})
+    original = previous.graph.get("meta", {}).get("source_import") if previous else None
+    if not isinstance(submitted, dict):
+        raise PipelineValidationError("Invalid graph metadata")
+    if "source_import" in submitted and (original is None or submitted["source_import"] != original):
+        raise PipelineValidationError("The import origin is managed by the source integration")
+    if original is not None:
+        pipeline.graph.setdefault("meta", {})["source_import"] = deepcopy(original)
+
+
 def prepare_pipeline_duplicate(pipeline: Pipeline, registry: OperatorRegistry) -> Pipeline:
     candidate = pipeline.model_copy(deep=True)
     # Compile under the destination name before choosing node-specific identities.
     if candidate.editor_mode == "python":
         candidate.graph = compile_python_source_to_graph(python_source=candidate.python_source,
             pipeline_name=candidate.name, registry=registry)
+    if candidate.graph.get("meta", {}).pop("source_import", None) is not None:
+        # A copy is an independent manual draft. It cannot claim the channel a second time.
+        candidate.enabled = False
+        candidate.graph["uid"] = candidate.name
     patches = {}
     for node in candidate.graph.get("nodes", []):
         registered = registry.get(node["operator"])

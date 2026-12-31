@@ -4,14 +4,8 @@ import hashlib
 import json
 from dataclasses import asdict
 
-from toposync.runtime.config_store import Composition
+from toposync.runtime.config_store import composition_revision as composition_revision
 from .mapping import ControlPointSet
-
-
-def composition_revision(composition: Composition) -> str:
-    return hashlib.sha256(
-        json.dumps(composition.model_dump(), sort_keys=True, allow_nan=False).encode()
-    ).hexdigest()
 
 
 def calibration_revision(view: ControlPointSet) -> str:

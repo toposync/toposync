@@ -9742,6 +9742,9 @@ a[aria-disabled="true"] {
 .activityObservations { padding-inline-start: 24px; margin: 0; }
 .activityObservations li { padding: 8px 0; border-bottom: 1px solid rgba(255, 255, 255, .1); }
 .activityObservations li > span, .activityObservations li > strong { display: block; }
+.activityMap, .activityMap figure { display: grid; gap: 8px; margin: 8px 0; min-width: 0; }
+.activityMap > button { justify-self: start; }
+.activityMapViewport { position: relative; isolation: isolate; height: clamp(200px, 32vh, 360px); overflow: hidden; border-radius: 8px; }
 .activityView details > summary { cursor: pointer; padding-block: 6px; }
 
 .collectionPage{height:100%;width:100%;overflow:auto;box-sizing:border-box;padding:0 clamp(12px,3vw,40px) 32px;color:var(--text);background:var(--bg)}

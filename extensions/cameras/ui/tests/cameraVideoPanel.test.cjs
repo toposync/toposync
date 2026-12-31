@@ -17,7 +17,7 @@ for (const file of [
 }
 sources["plugin-api"] = fs.readFileSync(path.join(__dirname, "../../../../frontend/packages/plugin-api/basePath.js"), "utf8");
 
-async function fixture(context, shared = true) {
+async function fixture(context, shared = true, initialSettings = {}) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 780 } });
@@ -66,7 +66,7 @@ async function fixture(context, shared = true) {
   for (const name of ["react", "react-dom"]) {
     await page.addScriptTag({ path: path.join(path.dirname(require.resolve(name)), `umd/${name}.development.js`) });
   }
-  await page.evaluate(sources => {
+  await page.evaluate(([sources, initialSettings]) => {
     window.__TOPOSYNC_PUBLIC_BASE_PATH__ = "/ingress";
     const cache = { react: React, useDetectionModelStatus: { useDetectionModelStatus: () => ({}) } };
     for (const name of ["CameraFlowsSection", "CameraSourcePanoramaSection", "CameraPipelinePresetModal", "SubModal",
@@ -94,7 +94,7 @@ async function fixture(context, shared = true) {
         return null;
       },
     });
-    window.saved = {};
+    window.saved = initialSettings;
     const root = ReactDOM.createRoot(document.getElementById("root"));
     function Host() {
       const [locale, setLocale] = React.useState("pt-BR");
@@ -118,7 +118,7 @@ async function fixture(context, shared = true) {
       });
     }
     root.render(React.createElement(React.StrictMode, null, React.createElement(Host)));
-  }, sources);
+  }, [sources, initialSettings]);
   const button = name => page.getByRole("button", { name, exact: true });
   return { page, button, writes, errors };
 }
@@ -312,6 +312,30 @@ test("the browser back button keeps the unsaved camera until the operator discar
   await page.getByTestId("camera-manual").waitFor();
   await page.getByTestId("camera-manual").click();
   assert.notEqual(await page.locator("#camera-name").inputValue(), "Keep this name");
+  assert.deepEqual(writes, []);
+  assert.deepEqual(errors, []);
+});
+
+test("an integration-only source has no RTSP, capture or publication controls and can receive a separate video later", async context => {
+  const { page, button, writes, errors } = await fixture(context, true, { devices: [{
+    id: "entrance", name: "Entrada", enabled: true, control: { type: "none" },
+    sources: [{ id: "events", kind: "data", name: "Objetos", enabled: true, origin: { type: "data" }, ingest: { mode: "direct" } }],
+  }] });
+  await page.waitForFunction(() => window.saved?.devices?.length === 1);
+  await page.evaluate(() => {
+    history.pushState(null, "", "?camera_id=entrance&source_id=events&section=sources");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await page.getByText(/Esta fonte recebe observações/).waitFor();
+  assert.equal(await page.locator("#camera-source-origin,#camera-video-address,#camera-source-role").count(), 0);
+  assert.equal(await page.getByTestId("camera-video-check").count(), 0);
+  assert.equal(await button("Testar RTSP").count(), 0);
+  assert.equal(await button("Tornar padrão").count(), 0);
+  assert.equal(await page.getByText("Transmitir esta fonte").count(), 0);
+  await button("Adicionar fonte de vídeo").click();
+  await page.locator("#camera-video-address").waitFor();
+  assert.equal(await page.locator("#camera-video-address").inputValue(), "");
+  assert.equal(await page.locator(".settingsSourceList .settingsSourceItem").count(), 2);
   assert.deepEqual(writes, []);
   assert.deepEqual(errors, []);
 });

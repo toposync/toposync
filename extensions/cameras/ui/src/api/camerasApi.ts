@@ -76,6 +76,13 @@ function splitSourceAndSignal(
   return { sourceId: String(sourceIdOrSignal || "").trim(), signal };
 }
 
+export type CameraProvider = { id: string; name: string; capabilities: string[] };
+
+export async function fetchCameraProviders(signal?: AbortSignal): Promise<CameraProvider[]> {
+  const data = await requestJson<{ providers: CameraProvider[] }>("/api/cameras/providers", { signal });
+  return data.providers;
+}
+
 export async function fetchCamerasIndex(signal?: AbortSignal): Promise<CamerasIndex> {
   const data = await requestJson<unknown>("/api/cameras/index", { signal });
   const record = readRecord(data);

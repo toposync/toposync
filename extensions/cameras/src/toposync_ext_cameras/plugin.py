@@ -28,6 +28,7 @@ from toposync.extensions import BaseExtension, register_extension_shutdown_callb
 from toposync.runtime.composition_files import register_package_element
 from toposync.runtime.auth import AuthContext, AuthRuntime
 from toposync.runtime.config_store import (
+    AppConfig,
     ConfigStore,
     Pipeline,
     PipelineAlreadyExistsError,
@@ -87,6 +88,7 @@ from .observation_categories import (
 )
 from .audio import AudioBaseline
 from .audio_events import build_audio_recipe
+from .object_recipes import OBJECT_RECIPES, build_object_recipe
 from toposync.runtime.pipelines.execution_observation import pipeline_execution_observation
 from .event_context import register_recent_onvif_event_operator, add_recent_event_to_area_graph
 from .processing.camera_hub import get_global_camera_hub
@@ -157,6 +159,7 @@ CLIENT_CLOSED_REQUEST_STATUS = 499
 DEFAULT_CAMERA_DETECTION_MODEL_ID = DEFAULT_OBSERVATION_MODEL_ID
 PIPELINE_NAME_MAX_LENGTH = 120
 CAMERA_PIPELINE_PRESETS = (
+    *OBJECT_RECIPES,
     "visual_state",
     "audio_anomaly",
     "area_presence",
@@ -248,6 +251,8 @@ async def _raise_if_request_disconnected(request: Request) -> None:
 
 NOTIFICATION_PRIORITIES: set[NotificationPriority] = {"low", "medium", "high"}
 PRESET_PIPELINE_NAME_PARTS = {
+    "external_objects": "objetos_rastreados_na_origem",
+    "event_detection": "deteccao_local_por_evento",
     "visual_state": "sensor_visual",
     "audio_anomaly": "som_acima_da_referencia",
     "area_presence": "presenca_em_area_definida",
@@ -265,6 +270,8 @@ PRESET_PIPELINE_NAME_PARTS = {
     "person_vehicle_interaction": "interacao_pessoa_veiculo",
 }
 PRESET_PIPELINE_LABELS = {
+    "external_objects": "Objetos rastreados na origem",
+    "event_detection": "Detecção local por evento",
     "visual_state": "Sensor visual",
     "audio_anomaly": "Som acima da referência",
     "area_presence": "Pessoas e pets em uma área",
@@ -809,6 +816,8 @@ class AudioPeerSource(BaseModel):
 class CameraPipelinePresetRequest(BaseModel):
     onvif_optimization: CameraOnvifOptimization | None = None
     preset: Literal[
+        "external_objects",
+        "event_detection",
         "visual_state",
         "audio_anomaly",
         "area_presence",
@@ -826,6 +835,13 @@ class CameraPipelinePresetRequest(BaseModel):
         "person_vehicle_interaction",
     ]
     source_id: str = ""
+    provider_id: str = Field(default="", max_length=200, pattern=r"^[a-zA-Z0-9._-]*$")
+    binding_id: str = Field(default="", max_length=200)
+    classes: ObservationCategories | None = Field(default=None, min_length=1, max_length=256)
+    recording_reference: bool = False
+    signals: list[str] | None = Field(default=None, min_length=1, max_length=32)
+    min_long_px: int = Field(default=0, ge=0, le=16384, strict=True)
+    min_short_px: int = Field(default=0, ge=0, le=16384, strict=True)
     audio_baseline: AudioBaseline | None = None
     audio_peer: AudioPeerSource | None = None
     retain_audio: bool = False
@@ -848,6 +864,17 @@ class CameraPipelinePresetRequest(BaseModel):
     notification_priority: NotificationPriority | None = None
     enable_ptz_attention: bool = False
     ptz_attention_native_tracking_disabled_confirmed: bool = False
+
+    @model_validator(mode="after")
+    def _validate_object_recipe(self) -> "CameraPipelinePresetRequest":
+        if self.preset not in OBJECT_RECIPES:
+            if self.provider_id or self.binding_id or self.classes or self.recording_reference:
+                raise ValueError("A camera provider requires an object recipe")
+        elif not self.provider_id or not self.source_id.strip() or not self.classes:
+            raise ValueError("Choose a camera provider, a source and at least one object class")
+        if self.preset != "event_detection" and (self.signals or self.min_long_px or self.min_short_px):
+            raise ValueError("Signal selection and size filtering require event-triggered detection")
+        return self
 
     @field_validator("notification_priority", mode="before")
     @classmethod
@@ -1640,10 +1667,19 @@ class CamerasExtension(BaseExtension):
         from .pipelines.visual_region import register_visual_region_operator
         from .pipelines.region_occurrence import register_region_occurrence_operator
         from .pipelines.parking_activity import register_parking_activity_operator
+        from toposync.runtime.camera_providers import camera_provider_capabilities
+        from toposync.runtime.pipelines.access import accessible_pipelines
+        from .pipelines.event_gate import register_event_gate_operator
+        from .pipelines.tracked_objects import register_tracked_objects_operator
+        from .pipelines.recording_reference import register_recording_reference_operator
+        from .source_import import register_source_import
+        from .provider_access import register_provider_access
         from .pipelines.frame_occurrence import register_frame_occurrence_operator
         from .automatic import register_automatic_planner
         from .distributed_crossings import register_crossing_preparation
 
+        register_source_import(services, extension=self)
+        register_provider_access(services)
         register_crossing_preparation(services, app)
         register_automatic_planner(services)
         install_audio_routes(app)
@@ -1656,6 +1692,9 @@ class CamerasExtension(BaseExtension):
             register_region_occurrence_operator(registry)
             register_parking_activity_operator(registry)
             register_frame_occurrence_operator(registry)
+            register_event_gate_operator(registry)
+            register_tracked_objects_operator(registry)
+            register_recording_reference_operator(registry)
             register_audio_operator(registry)
             register_unusual_passage(registry)
             register_passage_exposure(registry)
@@ -1712,6 +1751,24 @@ class CamerasExtension(BaseExtension):
                 return True
             except HTTPException:
                 return False
+
+        @app.get("/api/cameras/providers")
+        async def list_camera_providers(request: Request) -> dict[str, Any]:
+            _require_auth(request, action="core:pipelines:read")
+            providers = []
+            for extension in request.app.state.extensions.public_extensions():
+                identifier = extension["id"]
+                if not _is_allowed(
+                    request, action="core:extension:use",
+                    resource_type="core:extension", resource_selector=identifier,
+                ):
+                    continue
+                capabilities = await camera_provider_capabilities(services, identifier)
+                if capabilities:
+                    providers.append({
+                        "id": identifier, "name": extension["name"], "capabilities": capabilities,
+                    })
+            return {"providers": providers}
 
         async def _read_ext_settings(request: Request) -> dict[str, Any]:
             settings = await _config_store(request).get_settings()
@@ -5563,7 +5620,10 @@ class CamerasExtension(BaseExtension):
             ]
             if not elements:
                 return []
-            sources = list(iter_camera_sources(camera, kind="video", enabled_only=True)) if camera else []
+            sources = [
+                source for source in iter_camera_sources(camera, enabled_only=True)
+                if source.get("kind", "video") in {"video", "data"}
+            ]
             enabled_ids = {source["id"] for source in sources}
             # The runtime looks up a panorama by space and camera, without an element ID.
             # A pointer anywhere in this space takes precedence over every legacy set.
@@ -5814,7 +5874,7 @@ class CamerasExtension(BaseExtension):
                 operator_id = str(node.get("operator") or node.get("operator_id") or "").strip()
                 config = node.get("config") if isinstance(node.get("config"), dict) else {}
                 node_camera_id = str(config.get("camera_id") or "").strip()
-                if operator_id in {"camera.source", "camera.audio_source"}:
+                if operator_id in {"camera.source", "camera.audio_source", "camera.tracked_objects"}:
                     if node_camera_id == cid:
                         involved = True
                         source_id = str(config.get("source_id") or "").strip()
@@ -5857,27 +5917,41 @@ class CamerasExtension(BaseExtension):
 
         def _build_camera_preset_graph(
             *,
-            preset: str,
+            body: CameraPipelinePresetRequest,
             camera_id: str,
             source_id: str,
             detection_model_id: str,
             composition_id: str,
             area_restriction_config: dict[str, Any] | None,
-            stopped_speed_threshold: float | None,
-            min_stationary_seconds: float | None,
-            notification_title: str,
-            notification_description: str,
             notification_priority: NotificationPriority | None,
-            graph_uid: str = "camera_preset",
-            area_categories: list[str] | None = None,
-            orientation_reference: str = "",
-            observation_region: CameraObservationRegion | None = None,
+            graph_uid: str,
         ) -> dict[str, Any]:
+            preset = body.preset
+            notification_title = body.notification_title.strip()
+            notification_description = body.notification_description.strip()
+            if preset in OBJECT_RECIPES:
+                return build_object_recipe(
+                    preset=preset, graph_uid=graph_uid, camera_id=camera_id, source_id=source_id,
+                    provider_id=body.provider_id, binding_id=body.binding_id.strip(),
+                    classes=body.classes or [], composition_id=composition_id,
+                    recording_reference=body.recording_reference, detection_model_id=detection_model_id,
+                    signals=body.signals or ["motion"], min_long_px=body.min_long_px, min_short_px=body.min_short_px,
+                )
+            if preset == "audio_anomaly":
+                return build_audio_recipe(
+                    graph_uid=graph_uid, camera_id=camera_id, source_id=source_id,
+                    baseline=body.audio_baseline, retain_audio=body.retain_audio,
+                    peer=body.audio_peer.model_dump() if body.audio_peer else None,
+                    title=notification_title, description=notification_description,
+                )
+            stopped_speed_threshold = body.stopped_speed_threshold
+            min_stationary_seconds = body.min_stationary_seconds
+            orientation_reference = body.orientation_reference.strip()
             if preset in {"area_presence", "area_entry", "area_group_entry", "doorbell_visitor"}:
                 return build_area_occurrence_graph(
                     preset=preset, camera_id=camera_id, source_id=source_id, detection_model_id=detection_model_id,
                     composition_id=composition_id, area_restriction_config=area_restriction_config,
-                    graph_uid=graph_uid, categories=area_categories, notification_title=notification_title,
+                    graph_uid=graph_uid, categories=body.area_categories, notification_title=notification_title,
                     notification_description=notification_description, notification_priority=notification_priority,
                 )
             if preset == "visual_state":
@@ -5887,7 +5961,7 @@ class CamerasExtension(BaseExtension):
                 return build_cat_activity_graph(
                     preset=preset, camera_id=camera_id, source_id=source_id, graph_uid=graph_uid,
                     notification_title=notification_title, notification_description=notification_description,
-                    notification_priority=notification_priority, observation_region=observation_region,
+                    notification_priority=notification_priority, observation_region=body.observation_region,
                 )
             if preset == "vehicle_stopped":
                 detect_categories = VEHICLE_STOPPED_OBJECT_CATEGORIES
@@ -6327,7 +6401,7 @@ class CamerasExtension(BaseExtension):
             _require_auth(request, action="core:camera:read", resource_type="core:camera", resource_selector=cid)
             store = _config_store(request)
             pipelines_out: list[CameraPipelineSummary] = []
-            pipelines = await store.list_pipelines()
+            pipelines = await accessible_pipelines(request, await store.list_pipelines())
             activation_errors: dict[str, Any] | None = None
             runtime_status: dict[str, Any] | None = None
             if _is_allowed(request, action="core:pipelines:runtime:read"):
@@ -6385,11 +6459,28 @@ class CamerasExtension(BaseExtension):
                 ),
             )
 
+        async def _validate_recipe_binding(
+            camera_id: str, source_id: str, body: CameraPipelinePresetRequest,
+        ) -> None:
+            from .provider_access import valid_camera_binding
+
+            required = ["subscribe_objects" if body.preset == "external_objects" else "read_signal"]
+            if body.recording_reference:
+                required.append("recording_reference")
+            for capability in required:
+                if not await valid_camera_binding(
+                    services, provider_id=body.provider_id, camera_id=camera_id,
+                    source_id=source_id, binding_id=body.binding_id.strip(), capability=capability,
+                ):
+                    raise HTTPException(409, "Camera binding is unavailable for the selected capability")
+
         async def prepare_camera_pipeline_from_preset(
             request: Request,
             camera_id: str,
             body: CameraPipelinePresetRequest,
-            *, cached_events_only: bool = False,
+            *,
+            cached_events_only: bool = False,
+            candidate: AppConfig | None = None,
         ) -> Pipeline:
             cid = str(camera_id or "").strip()
             if not cid:
@@ -6428,7 +6519,8 @@ class CamerasExtension(BaseExtension):
             store = _config_store(request)
             compiler: PipelineGraphCompiler = request.app.state.pipeline_graph_compiler
 
-            ext = await _read_ext_settings(request)
+            cfg = candidate if candidate is not None else await store.get_config()
+            ext = cfg.settings.extensions.get(EXTENSION_ID, {})
             camera = get_camera_device(ext, camera_id=cid)
             if camera is None:
                 raise HTTPException(status_code=404, detail="Unknown camera")
@@ -6438,9 +6530,24 @@ class CamerasExtension(BaseExtension):
                 kind="video",
                 enabled_only=True,
             )
+            if source is None and preset == "external_objects":
+                source = get_camera_source(camera, source_id=body.source_id, kind="data", enabled_only=True)
             if not isinstance(source, dict):
                 raise HTTPException(status_code=409, detail="Camera source not found or disabled")
             source_id = str(source.get("id") or "").strip()
+            processing_server_id = str(body.processing_server_id or "").strip() or "local"
+            if preset in OBJECT_RECIPES:
+                for owner in (EXTENSION_ID, "com.toposync.vision", body.provider_id):
+                    _require_auth(request, action="core:extension:use", resource_type="core:extension",
+                                  resource_selector=owner)
+                if processing_server_id != "local":
+                    raise HTTPException(409, "Camera provider recipes currently require local processing")
+                required_operator = "vision.tracked_object_activity" if preset == "external_objects" else "vision.detect"
+                if request.app.state.pipeline_operator_registry.get(required_operator) is None:
+                    raise HTTPException(409, "Install Vision to record object activity, or save the camera binding only")
+                # An import validates the new binding against discovery before it is persisted.
+                if candidate is None:
+                    await _validate_recipe_binding(cid, source_id, body)
 
             if body.onvif_optimization is not None:
                 _require_auth(request, action="core:settings:read")
@@ -6475,15 +6582,14 @@ class CamerasExtension(BaseExtension):
                 if binding.camera_id != cid or binding.source_id != source_id:
                     raise HTTPException(400, "Select the observation region again for this camera and source")
 
-            cfg = await store.get_config()
-
             composition_id = str(body.composition_id or "").strip()
             if preset == "audio_anomaly":
                 if body.audio_baseline is None:
                     raise HTTPException(400, "Choose an explicit normal-sound reference for this source")
             area_restriction_config: dict[str, Any] | None = None
-            requires_mapping = preset in CAMERA_MAPPING_REQUIRED_PRESETS or bool(
-                body.enable_ptz_attention
+            requires_mapping = (
+                preset in CAMERA_MAPPING_REQUIRED_PRESETS or body.enable_ptz_attention
+                or (preset in OBJECT_RECIPES and bool(composition_id))
             )
             if requires_mapping:
                 _require_auth(request, action="core:compositions:read")
@@ -6546,7 +6652,7 @@ class CamerasExtension(BaseExtension):
                     )
 
             requested_name = str(body.pipeline_name or "").strip()
-            existing_pipelines = await store.list_pipelines()
+            existing_pipelines = cfg.pipelines
             existing_names = {p.name for p in existing_pipelines}
 
             if requested_name:
@@ -6564,17 +6670,20 @@ class CamerasExtension(BaseExtension):
             if body.area_categories is not None and preset not in {"area_presence", "area_entry"}:
                 raise HTTPException(status_code=400, detail="Category selection applies only to area presence or entry")
 
-            processing_server_id = str(body.processing_server_id or "").strip() or "local"
             detection_model_id = (
                 str(body.model_id or "").strip() or DEFAULT_CAMERA_DETECTION_MODEL_ID
             )
-            if preset not in CAT_ACTIVITY_RECIPES and preset not in {"audio_anomaly", "visual_state"}:
+            if preset not in CAT_ACTIVITY_RECIPES and preset not in {"audio_anomaly", "visual_state", "external_objects"}:
+                categories = None
+                if preset == "event_detection":
+                    categories = body.classes
+                elif preset in {"area_presence", "area_entry"}:
+                    categories = body.area_categories or list(DEFAULT_AREA_CATEGORIES)
                 await _ensure_camera_preset_detection_model_ready(
                     store,
                     processing_server_id=processing_server_id,
                     model_id=detection_model_id,
-                    area_categories=(body.area_categories or list(DEFAULT_AREA_CATEGORIES))
-                    if preset in {"area_presence", "area_entry"} else None,
+                    area_categories=categories,
                 )
 
             try:
@@ -6584,26 +6693,15 @@ class CamerasExtension(BaseExtension):
                     else body.notification_priority
                     or ("high" if preset == "vehicle_stopped" else "medium")
                 )
-                graph = build_audio_recipe(
-                    graph_uid=pipeline_name, camera_id=cid, source_id=source_id,
-                    baseline=body.audio_baseline, retain_audio=body.retain_audio,
-                    peer=body.audio_peer.model_dump() if body.audio_peer else None,
-                    title=body.notification_title.strip(), description=body.notification_description.strip(),
-                ) if preset == "audio_anomaly" else _build_camera_preset_graph(
-                    preset=preset,
+                graph = _build_camera_preset_graph(
+                    body=body,
                     camera_id=cid,
                     source_id=source_id,
                     detection_model_id=detection_model_id,
                     composition_id=composition_id,
                     area_restriction_config=area_restriction_config,
-                    stopped_speed_threshold=body.stopped_speed_threshold,
-                    min_stationary_seconds=body.min_stationary_seconds,
-                    notification_title=str(body.notification_title or "").strip(),
-                    notification_description=str(body.notification_description or "").strip(),
                     notification_priority=notification_priority,
-                    graph_uid=pipeline_name, area_categories=body.area_categories,
-                    orientation_reference=body.orientation_reference.strip(),
-                    observation_region=body.observation_region,
+                    graph_uid=pipeline_name,
                 )
                 if body.onvif_optimization is not None:
                     graph = add_onvif_optimization(graph, camera_id=cid, selection=body.onvif_optimization)
@@ -6637,7 +6735,7 @@ class CamerasExtension(BaseExtension):
 
             # Model checks and event discovery may have awaited external work.
             if requires_mapping:
-                current = await store.get_config()
+                current = candidate if candidate is not None else await store.get_config()
                 await _mapped_compositions(current, camera_id=cid, source_id=source_id, composition_id=composition_id)
                 if area_restriction_config is not None and _resolve_mapped_camera_area(
                     current, eligible={composition_id}, area_id=body.area_id.strip()
@@ -6674,6 +6772,19 @@ class CamerasExtension(BaseExtension):
 
         services.register("cameras.pipelines.preview", preview_camera_recipe_service)
 
+        async def prepare_camera_recipe_service(
+            *, request: Request, camera_id: str, recipe: dict[str, Any], candidate: AppConfig,
+        ) -> Pipeline:
+            """Compile a disabled recipe against the importer's validated, uncommitted settings."""
+            _require_auth(request, action="core:pipelines:read")
+            _require_auth(request, action="core:pipelines:compile")
+            body = CameraPipelinePresetRequest.model_validate(recipe)
+            if body.preset not in OBJECT_RECIPES:
+                raise HTTPException(400, "Camera imports require an object recipe")
+            return await prepare_camera_pipeline_from_preset(request, camera_id, body, candidate=candidate)
+
+        services.register("cameras.pipelines.prepare", prepare_camera_recipe_service)
+
         async def camera_recipe_catalog(*, request: Request) -> dict[str, Any]:
             _require_auth(request, action="core:pipelines:read")
             _require_auth(request, action="core:settings:read")
@@ -6689,10 +6800,14 @@ class CamerasExtension(BaseExtension):
                            for source in iter_camera_sources(camera, kind="video", enabled_only=True)]
                 if not sources:
                     continue
+                video_source_ids = {source["id"] for source in sources}
                 areas = []
                 for composition in cfg.compositions if can_read_spaces else []:
                     elements = await _camera_element_mappings(composition, cid, camera)
-                    source_ids = sorted({sid for entry in elements for sid in entry["mapping"]["live_source_ids"]})
+                    source_ids = sorted({
+                        sid for entry in elements for sid in entry["mapping"]["live_source_ids"]
+                        if sid in video_source_ids
+                    })
                     if not source_ids:
                         continue
                     for element in composition.elements:

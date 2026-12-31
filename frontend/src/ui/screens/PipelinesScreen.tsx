@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PipelineOperatorPanel, PipelineReviewPanel, SettingsPanel } from "@toposync/plugin-api";
+import { PipelineActivityHistory } from "../notifications/PipelineActivityHistory";
+import type { NotificationDetailPanel, PipelineOperatorPanel, PipelineReviewPanel, SettingsPanel } from "@toposync/plugin-api";
 
 import { i18n, resolveLocalizedString } from "../../util/i18n";
 import { navigate, replace, snapshotPathname, usePathname, useSearch } from "../router";
@@ -62,6 +63,7 @@ type Props = {
   onOpenProcessingServers?: (serverId?: string) => void;
   operatorPanels?: Record<string, PipelineOperatorPanel>;
   reviewPanels?: PipelineReviewPanel[];
+  notificationDetailPanels?: NotificationDetailPanel[];
   assistants?: SettingsPanel[];
 };
 
@@ -220,7 +222,7 @@ function sortPipelinesForDisplay(items: Pipeline[]): Pipeline[] {
   });
 }
 
-export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPanels = {}, reviewPanels = [], assistants = [] }: Props): React.ReactElement {
+export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPanels = {}, reviewPanels = [], notificationDetailPanels = [], assistants = [] }: Props): React.ReactElement {
   const { t, locale } = i18n.useI18n();
   const pathname = usePathname();
   const routePipelineName = pipelineNameFromPipelinesPath(pathname);
@@ -267,7 +269,8 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   const [createName, setCreateName] = useState("");
   const [cameraDraft, setCameraDraft] = useState<{ name: string; composition?: string }>();
   const requestedCamera = isAggregateHome && query.get("recipe") === "observe_human_motion"
-    ? camerasIndex.cameras.find(camera => camera.id === query.get("camera_id")) : undefined;
+    ? camerasIndex.cameras.find(camera => camera.id === query.get("camera_id") &&
+      camera.sources?.some(item => item.enabled !== false && (!item.kind || item.kind === "video"))) : undefined;
 
   const [draft, setDraft] = useState<Pipeline | null>(null);
   const [saving, setSaving] = useState(false);
@@ -913,7 +916,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
       if (camera) {
         const source = operatorsById["camera.source"];
         if (!source) throw new Error(t("core.ui.pipelines.human_motion.source_unavailable"));
-        const enabledSources = camera.sources?.filter(item => item.enabled !== false) ?? [];
+        const enabledSources = camera.sources?.filter(item => item.enabled !== false && (!item.kind || item.kind === "video")) ?? [];
         const selectedSource = enabledSources.find(item => item.is_default) ?? enabledSources[0];
         const step = createInteractiveStep(source.id, { ...source.defaults, camera_id: camera.id,
           source_id: selectedSource?.id ?? "", rtsp_url: "", username: "", password: "" }, new Set<string>());
@@ -1436,6 +1439,8 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
               ) : null}
 
               {reviewPanels.filter(panel => panel.supports(reviewGraph)).map(panel => <React.Fragment key={panel.id}>{panel.render(reviewGraph)}</React.Fragment>)}
+              {selected && <PipelineActivityHistory graph={selected.graph} name={selected.display_name || selected.name}
+                panels={notificationDetailPanels} />}
               {selected && draft.enabled !== selected.enabled ? (
                 <p className="pipelinesHint" role="status">{t(draft.enabled ? "core.ui.pipelines.activation_pending" : "core.ui.pipelines.deactivation_pending")}</p>
               ) : selected?.enabled ? <div className="pipelinesHint" data-testid="reviewed-flow-execution" data-state={activationError ? "blocked" : remoteIssue ?? executionObservation?.state ?? "unknown"} role="status" style={{ display: "grid", gap: 6 }}>

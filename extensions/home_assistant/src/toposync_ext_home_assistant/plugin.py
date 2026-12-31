@@ -15,11 +15,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from toposync.extensions import BaseExtension, register_extension_shutdown_callback
+from toposync.runtime.camera_providers import register_camera_provider
 from toposync.runtime.composition_files import ElementFiles, element_files, register_package_element
 from toposync.runtime.event_bus import EventBus
 from toposync.runtime.config_store import ConfigStore
 from toposync.runtime.pipelines.operator_registry import OperatorRegistry
 from toposync.runtime.services import ServiceRegistry
+from .camera_signals import CameraSignalProvider, camera_binding_changes, validate_camera_bindings
 from .state_feed import HTTP_REASONS, StateFeed, Subscription
 from .connection import HomeAssistantServer, HomeAssistantServerPublic, resolve_home_assistant_servers
 from .pipelines import register_home_assistant_pipeline_operators
@@ -230,6 +232,18 @@ class HomeAssistantExtension(BaseExtension):
             }
         }
 
+    def settings_authorization_requirements(
+        self, *, current_settings: Any, proposed_settings: Any,
+    ) -> list[dict[str, str]]:
+        return [
+            {
+                "action": "core:camera:configure",
+                "resource_type": "core:camera",
+                "resource_selector": camera_id,
+            }
+            for camera_id in camera_binding_changes(current_settings, proposed_settings)
+        ]
+
     async def setup(self, app: FastAPI, *, bus: EventBus, services: ServiceRegistry) -> None:  # noqa: ARG002
         async def item_files(props, read):
             model = props.get("model3d")
@@ -253,7 +267,21 @@ class HomeAssistantExtension(BaseExtension):
                 raise RuntimeError("Toposync config_store not available")
             return store
 
-        async def list_servers() -> list[HomeAssistantServer]:
+        def validate_settings(current: dict[str, Any], proposed: dict[str, Any]) -> dict[str, Any]:
+            if current.get("camera_event_bindings") != proposed.get("camera_event_bindings") or (
+                current.get("servers") != proposed.get("servers") and proposed.get("camera_event_bindings")
+            ):
+                try:
+                    validate_camera_bindings(proposed)
+                except ValueError as error:
+                    raise HTTPException(status_code=422, detail="Invalid camera sensor binding") from error
+            return proposed
+
+        store = getattr(app.state, "config_store", None)
+        if isinstance(store, ConfigStore):
+            store.register_extension_settings_patch_filter(EXTENSION_ID, validate_settings)
+
+        async def configuration() -> tuple[dict[str, Any], list[HomeAssistantServer]]:
             settings = await _config_store().get_settings()
             ext = settings.extensions.get(EXTENSION_ID, {})
             ext_settings = ext if isinstance(ext, dict) else {}
@@ -263,6 +291,10 @@ class HomeAssistantExtension(BaseExtension):
                 if signatures.get(key) != feed.server.cache_signature():
                     self._feeds.pop(key).close()
                     self._registry_cache.pop(key, None)
+            return ext_settings, servers
+
+        async def list_servers() -> list[HomeAssistantServer]:
+            _, servers = await configuration()
             return servers
 
         def state_feed(server: HomeAssistantServer) -> StateFeed:
@@ -271,6 +303,13 @@ class HomeAssistantExtension(BaseExtension):
             if server.id not in self._feeds:
                 self._feeds[server.id] = StateFeed(server, self._http)
             return self._feeds[server.id]
+
+        camera_signals = CameraSignalProvider(services, configuration, state_feed)
+        register_camera_provider(
+            services, provider_id=EXTENSION_ID,
+            read_signal=camera_signals.read_signal,
+            validate_binding=camera_signals.validate_binding,
+        )
 
         async def get_server(server_id: str) -> HomeAssistantServer:
             for s in await list_servers():

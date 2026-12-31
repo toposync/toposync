@@ -1437,11 +1437,11 @@ tokenizers==0.23.3 \
     --hash=sha256:ec82e80e65a862275b97c3d90b7a523df8d9519ee48aeb4e9625b2cc909274e0 \
     --hash=sha256:efa3d7318406b4d115dce61ad5061953f1f44b128e79c020ce4615d763e23b6e
     # via toposync-ext-vision
-toposync==0.17.0 \
-    --hash=sha256:5cf001bc552c2f7284c58e95d9ce3656f8d7a42db88be2884ef26cb000aa7859
+toposync==0.18.0 \
+    --hash=sha256:6a11666a535902ee474ec983780bac2061a6e5e7333691453903accbf6e2854c
     # via toposync-desktop (desktop/pyproject.toml)
-toposync-core==0.17.0 \
-    --hash=sha256:2a79e1edb8d808bec52c6e7c94c9ca4d443a60dc4b1c696a18f0cc6a68afc4c0
+toposync-core==0.18.0 \
+    --hash=sha256:48dec1062c4ed9af6bbcaf31433e5bc1e09e70d465dc03e5cec69097b6753d00
     # via
     #   toposync
     #   toposync-ext-cameras
@@ -1453,37 +1453,37 @@ toposync-core==0.17.0 \
     #   toposync-ext-streaming
     #   toposync-ext-structural
     #   toposync-ext-vision
-toposync-ext-cameras==0.17.0 \
-    --hash=sha256:8c45616cabb2d2260f61791c7e97df629cb71bbf23fbf8bfb96cf4b588f7bbdf
+toposync-ext-cameras==0.18.0 \
+    --hash=sha256:fd9a161101716db1704487bf47a14df406982978d78c7c976902ade46d2b3a71
     # via
     #   toposync
     #   toposync-ext-ptz-attention
     #   toposync-ext-vision
-toposync-ext-home-assistant==0.17.0 \
-    --hash=sha256:236c310ee5949bdb39a05e5ea898888d77da62d90aa5e450cf3beac8058f79a1
+toposync-ext-home-assistant==0.18.0 \
+    --hash=sha256:8c61d00594294f4725b1490c08ec830d8e7a1c9380962becce1a22ff3edc6c51
     # via toposync
-toposync-ext-images==0.17.0 \
-    --hash=sha256:e2bf69f74913a97229445fda5b4f4923ab22612617a5c35abcdce39e0efc409a
+toposync-ext-images==0.18.0 \
+    --hash=sha256:ebd79f838eff3e386bde5622e3fa7e90b49107737dda70d27e8d07bae058daec
     # via toposync
-toposync-ext-models==0.17.0 \
-    --hash=sha256:5138c0c47318532294270806221bec3d02d3ce758f73cf7335552483aba408ad
+toposync-ext-models==0.18.0 \
+    --hash=sha256:0c896e4812bf05895fb5a2a7c71e6a6e13d432d43e969746a3e2cb03a049e9a7
     # via toposync
-toposync-ext-ptz-attention==0.17.0 \
-    --hash=sha256:d5501424216cb25eb797926ddcdf835a95ce4de2ba6d81f8c8eb85dc48b10183
+toposync-ext-ptz-attention==0.18.0 \
+    --hash=sha256:b30010ac70a9e4c3f9ef5c433dc87c337bda4d573b43e8d99cbeffadc2d71cdb
     # via toposync
-toposync-ext-spatial-video==0.17.0 \
-    --hash=sha256:e45d26520fa6f81e35cf223d9233a88de6aad844dc61e9c8b6eaab684911c7da
+toposync-ext-spatial-video==0.18.0 \
+    --hash=sha256:869006124def44fe245e57d2e9e88986438e5753cd7c222ff40956e56860eb81
     # via toposync
-toposync-ext-streaming==0.17.0 \
-    --hash=sha256:1d75eb407b666c6856f1406697652fd835bb674a66a6f4450088e579c2b3dae6
+toposync-ext-streaming==0.18.0 \
+    --hash=sha256:7f847edff888f4956a18b3b943b07337b8955a81396d7a53463fc35dad36fe9c
     # via
     #   toposync-desktop (desktop/pyproject.toml)
     #   toposync
-toposync-ext-structural==0.17.0 \
-    --hash=sha256:44b18101e1078b79377b616dd11967e3135212016b77ed1b8913842f4c621a3d
+toposync-ext-structural==0.18.0 \
+    --hash=sha256:1c49fb65d4640fcefd3641e90410e589727594602c2625b0e87eb9ecd3af0be7
     # via toposync
-toposync-ext-vision==0.17.0 \
-    --hash=sha256:86d8aa5dcb6e1bfe46343985f8a3448b783216d0eed014009c103573f08a8d41
+toposync-ext-vision==0.18.0 \
+    --hash=sha256:edde9d1a2a9e77237cdc3801b675926a4340838f14df96dfb40c8aaeaa57b7fb
     # via toposync
 tqdm==4.70.1 \
     --hash=sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73 \

@@ -64,12 +64,13 @@ function SpatialMarker({ label, open, viewport }: { label: SpatialLabel; open: (
   const pointer = useRef<{ x: number; y: number }>();
   const [active, setActive] = useState(false);
   const count = label.count.toLocaleString(locale);
-  const title = [t("spatial." + label.origin), t(label.count === 1 ? "spatial.one" : "spatial.count", { count }),
+  const display = label.count < 10000 ? count : label.count.toLocaleString(locale, { notation: "compact", maximumFractionDigits: 1 });
+  const description = display !== count ? t("spatial.count", { count }) : undefined;
+  const title = [t("spatial." + label.origin), t(label.count === 1 ? "spatial.one" : "spatial.count", { count: display }),
     label.groups.length > 1 ? t("spatial.locations", { count: label.groups.length }) : label.groups[0].markers[0].camera_name || label.groups[0].markers[0].camera_id,
   ].filter(Boolean).join(" · ");
-  const display = label.count < 10000 ? count : label.count.toLocaleString(locale, { notation: "compact", maximumFractionDigits: 1 });
   return <button type="button" className="spatialCaptureMarker" data-viewport-marker="" data-origin={label.origin} data-preview={label.preview}
-    aria-label={title} aria-haspopup="dialog" title={active ? undefined : title}
+    aria-label={title} aria-description={description} aria-haspopup="dialog" title={active ? undefined : description ?? title}
     style={{ top: label.top, left: label.left, width: label.width }}
     onPointerEnter={event => { if (event.pointerType === "mouse") setActive(true); }}
     onPointerLeave={() => setActive(false)}

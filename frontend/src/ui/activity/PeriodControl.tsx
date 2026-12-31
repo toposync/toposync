@@ -23,13 +23,17 @@ export function PeriodControl({ filter, setFilter, referenceSecond }: React.Comp
   };
   return <>
     <button type="button" className="chipButton activityPeriod" aria-haspopup="dialog"
-      aria-label={title + " · " + description} title={description} onClick={event => {
+      title={description} onClick={event => {
         event.currentTarget.focus({ preventScroll: true });
         setOpen(true);
       }}>
       <Icon name={isLivePeriod(filter.period) ? "clock" : "calendar-days"} />
+      <span className="srOnly">{title} · </span>
       <span className="longPeriod">{description}</span>
-      <span className="shortPeriod">{shortLabels[preset] ?? label}</span>
+      <span className="shortPeriod">
+        {reference && <span className="srOnly">{t("core.ui.notifications.reference")} </span>}
+        {shortLabels[preset] ?? label}
+      </span>
       <Icon name="chevron-down" />
     </button>
     <Modal open={open} title={title} onClose={() => setOpen(false)} panelClassName="activityPeriodModal">

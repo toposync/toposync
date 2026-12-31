@@ -46,6 +46,7 @@ test("gallery pages are bounded, use ingress, and return to the selected tile", 
   });
   const cards = page.locator(".captureTile");
   await expect(cards.first()).toBeVisible();
+  await expect(cards.first()).toHaveAccessibleName(/^Entrada da garagem Entrada norte .*evt-001/);
   await expect(cards.first().locator("img")).toHaveAttribute("src", /\.jpg\?preview=1$/);
   await expect(page.locator(".captureMissing").first()).toBeVisible();
   expect(await cards.count()).toBeLessThan(60);
@@ -75,6 +76,7 @@ test("timeline opens a complete group and individual images at mobile width", as
   });
   await page.getByText("Timeline", { exact: true }).click();
   await expect(page.locator(".captureStory")).toContainText("9 capturas");
+  await expect(page.locator(".captureTile.isGroup")).toHaveAccessibleName(/Entrada da garagem 9 capturas \+5/);
   await page.locator(".captureTile.isGroup").click();
   const sequence = page.getByRole("dialog", { name: "Sequência de capturas" });
   await expect(sequence.locator(".captureTile").first()).toBeVisible();

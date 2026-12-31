@@ -79,7 +79,15 @@ function CaptureTile({ item, labels, group, onClick, openNotice, tabIndex, posit
   const origin = hasCamera ? source : labels.flow(item);
   const subtitle = item.camera_inferred ? t("core.ui.captures.inferredTag") : hasCamera ? labels.flow(item) : t("core.ui.captures.noCamera");
   const name = item.camera_inferred ? `${source} · ${t("core.ui.captures.inferred")}` : source;
-  const label = [name, labels.flow(item), labels.date(item), clock, group ? labels.count(group.count) : labels.size(item),
+  const stamp = labels.date(item) + " · " + clock;
+  const remaining = group && group.markers.length > 1 && group.count > group.markers.length
+    ? "+" + (group.count - group.markers.length) : "";
+  const title = group ? captureTitle(item) : "";
+  const count = group ? labels.count(group.count) : "";
+  // Keep the visible words together in reading order for speech control.
+  const caption = group ? [stamp, title, origin, count, remaining] : [origin, subtitle, stamp, captureEventCode(item)];
+  const label = [caption.filter(Boolean).join(" "), item.camera_inferred && t("core.ui.captures.inferred"),
+    hasCamera && (group || item.camera_inferred) && labels.flow(item), !group && labels.size(item),
     item.notification_id && t("core.ui.captures.alertLink")].filter(Boolean).join(" · ");
   const noticeLabel = [t("core.ui.captures.open"), name, labels.date(item), clock, position].join(" · ");
   return <>
@@ -92,18 +100,18 @@ function CaptureTile({ item, labels, group, onClick, openNotice, tabIndex, posit
         <CaptureImage capture={item} />
       </span>
       {group ? <span className="captureStory">
-        <time dateTime={new Date(item.ts * 1000).toISOString()}>{labels.date(item)} · {clock}</time>
-        <strong>{captureTitle(item)}</strong>
-        <span className="captureStats"><span>{item.camera_inferred && <Icon name="circle-question" />} {origin}</span><span>{labels.count(group.count)}</span></span>
+        <time dateTime={new Date(item.ts * 1000).toISOString()}>{stamp}</time>{" "}
+        <strong>{title}</strong>{" "}
+        <span className="captureStats"><span>{item.camera_inferred && <Icon name="circle-question" />} {origin}</span>{" "}<span>{count}</span></span>{" "}
         {group.markers.length > 1 && <span className="captureStrip">
           {group.markers.slice(1, 4).map(marker => <span key={captureId(marker)}><CaptureImage capture={marker} /></span>)}
-          {group.count > group.markers.length && <span>+{group.count - group.markers.length}</span>}
+          {remaining && <span>{remaining}</span>}
         </span>}
       </span> : <span className="captureCaption">
-        <strong>{item.camera_inferred && <Icon name="circle-question" />} {origin}</strong>
-        <span className="captureSource">{subtitle}</span>
+        <strong>{item.camera_inferred && <Icon name="circle-question" />} {origin}</strong>{" "}
+        <span className="captureSource">{subtitle}</span>{" "}
         <span className="captureStamp">
-          <time dateTime={new Date(item.ts * 1000).toISOString()}>{labels.date(item)} · {clock}</time>
+          <time dateTime={new Date(item.ts * 1000).toISOString()}>{stamp}</time>{" "}
           <CaptureEventBadge capture={item} />
         </span>
       </span>}

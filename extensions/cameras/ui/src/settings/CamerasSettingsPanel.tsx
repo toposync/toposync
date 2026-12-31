@@ -18,7 +18,7 @@ import {
   probeRtsp,
   updateCameraSourcePublication,
 } from "../api/camerasApi";
-import { ADD_CAMERA_TOOL_ID, CAMERAS_EXTENSION_ID } from "../constants";
+import { ADD_CAMERA_TOOL_ID, CAMERAS_EXTENSION_ID, CAMERAS_SETTINGS_PANEL } from "../constants";
 import {
   createDefaultCameraSource,
   createUniqueId,
@@ -63,11 +63,7 @@ type TranslateFn = ReturnType<HostI18n["useI18n"]>["t"];
 
 export function createCamerasSettingsPanel(ui: HostUi): SettingsPanel {
   return {
-    id: CAMERAS_EXTENSION_ID,
-    emptyCompositionAction: "camera",
-    icon: "video",
-    name: { key: "ext.cameras.settings.name", fallback: "Cameras" },
-    description: { key: "ext.cameras.settings.desc" },
+    ...CAMERAS_SETTINGS_PANEL,
     render: (props) => <CamerasSettingsPanelContent ui={ui} {...props} />,
   };
 }
@@ -380,7 +376,7 @@ function RelayProfileSelector({ camera, source, t, onChange }: {
   </div>;
 }
 
-function CamerasSettingsPanelContent({
+export function CamerasSettingsPanelContent({
   ui,
   i18n,
   settings,

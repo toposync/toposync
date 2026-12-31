@@ -36,7 +36,6 @@ from toposync.runtime import automatic as automatic_policy
 from toposync.runtime.automatic_api import install_automatic_routes
 from toposync.runtime.automatic_runtime import AutomaticController
 from starlette.routing import get_route_path
-from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 from pydantic import BaseModel, Field
 
@@ -61,6 +60,7 @@ from toposync.runtime.auth import (
     request_auth_context as _auth_context,
 )
 from toposync.runtime.device_store import DeviceStore
+from toposync.runtime.static_assets import FrontendFiles, extension_asset_response
 from toposync.runtime.file_previews import FilePreviews, PreviewTooLarge, UnsupportedPreview
 from toposync.runtime.geographic import GeographicRateLimit, GeographicSearch, GeographicSearchRequest, map_configuration
 from toposync.runtime.notifications.history_request import HistoryRequest, history_request
@@ -1629,7 +1629,7 @@ async def _lifespan(app: FastAPI):
     # is loaded.
     frontend_dir = getattr(app.state, "frontend_dir", None)
     if frontend_dir:
-        app.mount("/", StaticFiles(directory=str(frontend_dir), html=False), name="frontend")
+        app.mount("/", FrontendFiles(directory=str(frontend_dir), html=False), name="frontend")
 
     retention_task = asyncio.create_task(notifications.maintain_occurrences(), name="occurrence-retention")
     try:
@@ -4534,11 +4534,7 @@ def create_app() -> FastAPI:
         if blob is None:
             raise HTTPException(status_code=404, detail="Asset not found")
 
-        return Response(
-            content=blob,
-            media_type=_guess_media_type(path),
-            headers={"Cache-Control": "no-store"},
-        )
+        return await extension_asset_response(request, path, blob, _guess_media_type(path))
 
     @app.get("/api/files/exists", response_model=FileExistsResponse)
     async def file_exists(request: Request, path: str) -> FileExistsResponse:

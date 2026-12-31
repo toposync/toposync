@@ -51,6 +51,16 @@ async function open(page, catalog, scripts, { locale = "en", prefix = "", critic
     "/api/composition": space,
     "/api/notifications/count": { total: 0, by_priority: {}, unread_total: 0, unread_by_priority: {} },
   };
+  if (prefix) {
+    // Simulate the proxy stripping the public prefix for the document and
+    // all subsequent chunks. API and remote scripts are intercepted below.
+    await page.setExtraHTTPHeaders({ "x-ingress-path": prefix });
+    await page.route("**" + prefix + "/**", async route => {
+      const url = new URL(route.request().url());
+      url.pathname = url.pathname.slice(prefix.length);
+      await route.fulfill({ response: await route.fetch({ url: url.href }) });
+    });
+  }
   await page.route("**/api/**", async route => {
     const pathname = new URL(route.request().url()).pathname;
     if (!pathname.startsWith(prefix + "/api/")) state.outside.push(pathname);

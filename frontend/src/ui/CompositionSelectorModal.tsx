@@ -46,8 +46,9 @@ export function CompositionSelectorModal({
   const [error, setError] = useState<string | null>(null);
 
   const actionFocus = useRef<HTMLElement | null>(null);
-  const startAction = () => {
-    actionFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const startAction = (trigger: HTMLElement) => {
+    // A pointer click in WebKit can leave focus on the dialog instead of the button.
+    actionFocus.current = trigger;
     setBusy(true);
     setError(null);
   };
@@ -73,10 +74,10 @@ export function CompositionSelectorModal({
     setEditingName("");
   }, [open]);
 
-  async function handleCreate() {
+  async function handleCreate(trigger: HTMLElement) {
     const name = newName.trim();
     if (!name || busy) return;
-    startAction();
+    startAction(trigger);
     try {
       await onCreate(name);
       setNewName("");
@@ -88,7 +89,7 @@ export function CompositionSelectorModal({
     }
   }
 
-  async function handleActivate(compositionId: string) {
+  async function handleActivate(compositionId: string, trigger: HTMLElement) {
     if (busy) return;
     if (requirePosition && positions?.[compositionId] === false) {
       setError(t("core.map.selection_unpositioned", { name: compositions.find(item => item.id === compositionId)?.name ?? "" }));
@@ -98,7 +99,7 @@ export function CompositionSelectorModal({
       onClose();
       return;
     }
-    startAction();
+    startAction(trigger);
     try {
       await onActivate(compositionId);
       onClose();
@@ -109,9 +110,9 @@ export function CompositionSelectorModal({
     }
   }
 
-  async function handlePosition(id: string) {
+  async function handlePosition(id: string, trigger: HTMLElement) {
     if (busy || !onPosition) return;
-    startAction();
+    startAction(trigger);
     try {
       await onPosition(id);
       onClose();
@@ -122,10 +123,10 @@ export function CompositionSelectorModal({
     }
   }
 
-  async function handleRename(compositionId: string) {
+  async function handleRename(compositionId: string, trigger: HTMLElement) {
     const name = editingName.trim();
     if (!name || busy) return;
-    startAction();
+    startAction(trigger);
     try {
       await onRename(compositionId, name);
       setEditingId(null);
@@ -137,9 +138,9 @@ export function CompositionSelectorModal({
     }
   }
 
-  async function handleDelete(compositionId: string) {
+  async function handleDelete(compositionId: string, trigger: HTMLElement) {
     if (busy) return;
-    startAction();
+    startAction(trigger);
     try {
       await onDelete(compositionId);
       setConfirmDeleteId(null);
@@ -166,14 +167,14 @@ export function CompositionSelectorModal({
             placeholder={t("core.compositions.new.placeholder")}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") void handleCreate();
+              if (e.key === "Enter") void handleCreate(e.currentTarget);
             }}
             disabled={busy}
           />
           <button
             className="iconButton iconButtonPrimary"
             type="button"
-            onClick={() => void handleCreate()}
+            onClick={(e) => void handleCreate(e.currentTarget)}
             aria-label={t("core.compositions.aria.create")}
             disabled={busy || !newName.trim()}
           >
@@ -203,7 +204,7 @@ export function CompositionSelectorModal({
                     value={editingName}
                     onChange={(e) => setEditingName(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") void handleRename(c.id);
+                      if (e.key === "Enter") void handleRename(c.id, e.currentTarget);
                       if (e.key === "Escape") {
                         setEditingId(null);
                         setEditingName("");
@@ -217,7 +218,7 @@ export function CompositionSelectorModal({
                   <button
                     className="iconButton iconButtonPrimary"
                     type="button"
-                    onClick={() => void handleRename(c.id)}
+                    onClick={(e) => void handleRename(c.id, e.currentTarget)}
                     aria-label={t("core.compositions.aria.save_name")}
                     disabled={busy || !editingName.trim()}
                   >
@@ -249,7 +250,7 @@ export function CompositionSelectorModal({
                   isConfirmingDelete ? " isDanger" : ""
                 }`}
                 type="button"
-                onClick={() => void handleActivate(c.id)}
+                onClick={(e) => void handleActivate(c.id, e.currentTarget)}
                 disabled={busy || isConfirmingDelete || !canManage}
               >
                 <span className="compositionName">{mainLabel}{!isConfirmingDelete && positions?.[c.id] !== undefined && <small className="compositionPositionStatus">{t(positions[c.id] ? "core.map.positioned" : "core.map.not_positioned")}</small>}</span>
@@ -262,7 +263,7 @@ export function CompositionSelectorModal({
 
               <div className="compositionActions">
                 {onPosition && (canManage || isActive) && !isConfirmingDelete && <button type="button" className="iconButton" disabled={busy} aria-label={`${t("core.map.position")}: ${c.name}`} title={t("core.map.position")}
-                  onClick={() => void handlePosition(c.id)}><Icon name="map-location-dot" /></button>}
+                  onClick={(e) => void handlePosition(c.id, e.currentTarget)}><Icon name="map-location-dot" /></button>}
                 {!canManage ? null : isConfirmingDelete ? (
                   <>
                     <button
@@ -277,7 +278,7 @@ export function CompositionSelectorModal({
                     <button
                       className="iconButton iconButtonDanger"
                       type="button"
-                      onClick={() => void handleDelete(c.id)}
+                      onClick={(e) => void handleDelete(c.id, e.currentTarget)}
                       aria-label={t("core.compositions.aria.confirm_delete")}
                       disabled={busy}
                     >

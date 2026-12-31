@@ -235,7 +235,8 @@ test("the same fixed interval reaches each activity view, the bell and the selec
   await selectRenderMode(page, "Timeline");
   await page.reload();
   await expect(page.getByRole("button", { name: "View: Timeline" })).toBeVisible();
-  await expect(period).toHaveAccessibleName(/Last hour/);
+  await expect(period).toHaveAccessibleName("Period · 1 h");
+  await expect(period).toHaveAttribute("title", "Last hour");
 });
 
 test("a device clock running behind does not silently drop new captures", async ({ page }) => {

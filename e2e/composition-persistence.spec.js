@@ -313,6 +313,9 @@ test("a transparent initial area leaves rooms selectable and has a single undoab
   const currentArea = () => latest()?.meta.initial_view_area_id;
   await page.goto("/");
   await page.getByRole("button", { name: "Edit", exact: true }).click();
+  // The fixture is a deferred extension. Its layer moves from the generic
+  // list into Areas once registered, which can interrupt a double-click.
+  await expect(layer("Room").locator(".layerMainMeta")).toContainText("Area");
   await layer("Room").dblclick();
   await expect(box).not.toBeChecked();
   expect(fixture.writes).toEqual([]);
@@ -343,6 +346,7 @@ test("a transparent initial area leaves rooms selectable and has a single undoab
   await page.reload();
   await expect(page.getByRole("button", { name: "Show all", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(layer("Room").locator(".layerMainMeta")).toContainText("Area");
   await canvas.dblclick();
   await expect(page.getByRole("dialog")).toHaveAccessibleName(/Room/);
   await expect(box).not.toBeChecked();

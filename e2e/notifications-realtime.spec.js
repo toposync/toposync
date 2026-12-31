@@ -919,6 +919,7 @@ test("five minutes survive reload and the earlier section has its own cursor, fo
   const older = page.locator(".outsideNotifications .notificationCard");
   await expect(current).toHaveCount(1);
   await expect(current).toContainText(rows[0].title);
+  await expect(page.getByRole("heading", { name: "Notifications", level: 2 })).toBeVisible();
   await expect(page.locator(".outsideDivider")).toHaveText("Earlier");
   await expect(older).toHaveCount(1);
   await page.locator(".moreOutside").click();
@@ -975,6 +976,8 @@ test("short embedded screens allow reading an alert and leaving the panel by key
   await page.goto("/");
   const bell = page.locator(".notificationsToggleButton");
   await expect(bell).toBeVisible();
+  await expect(bell).toHaveAccessibleName("Open notifications");
+  await expect(page.locator(".activityPeriod")).toHaveAccessibleName("Period · 1 h");
   const shortcut = page.getByRole("button", { name: "Skip to notifications" });
   await shortcut.focus();
   await page.keyboard.press("Enter");

@@ -1,7 +1,7 @@
 import { StationaryObservationSummary, supportsStationaryObservation, stationaryObservationTranslations } from "./notifications/StationaryObservationSummary";
 import React from "react";
 import { registerCameraPanels } from "./pipelines/registerPanels";
-import { OnvifStateGateConfigCard, CameraMappingConfigCard, AreaRestrictionConfigCard } from "./pipelines/CameraPanels";
+import { lazyView } from "../../../../frontend/shared/lazyView";
 import { ManualPanel } from "../../../../frontend/packages/pipeline-ui/ManualPanel";
 import { AutomaticNativeObservationPanel, AutomaticObservationStatus } from "./pipelines/AutomaticNativeObservationPanel";
 import { LineCrossingPanel } from "./pipelines/LineCrossingPanel";
@@ -10,16 +10,11 @@ import { WallPassageReviews } from "./pipelines/PassageGeometryReview";
 import { passageReviewTranslations } from "./pipelines/passageReviewTranslations";
 import { passageTranslations } from "./pipelines/passageTranslations";
 import { VisualRegionPanel, visualRegionTranslations } from "./pipelines/VisualRegionPanel";
-import {
-  LivePanoramaSelectorContent,
-  LivePanoramaSelectorTrigger,
-  LivePanoramaView,
-} from "./live/LivePanoramaView";
 import type { ToposyncHost } from "@toposync/plugin-api";
 
 import { createCameraElementType } from "./elements/CameraElementType";
 import { createCameraRecipeReview } from "./settings/CameraRecipeReview";
-import { createCamerasSettingsPanel } from "./settings/CamerasSettingsPanel";
+import { CAMERAS_SETTINGS_PANEL } from "./constants";
 import { detectorTranslations } from "./settings/detectorTranslations";
 import { AudioFileAnalysis } from "./settings/AudioFileAnalysis";
 import { cameraPlacementTranslations, createAddCameraTool } from "./tools/addCameraTool";
@@ -29,7 +24,15 @@ import { humanObservationTranslations } from "./notifications/humanObservationTr
 import { AudioObservationDetails, audioHistoryTranslations, supportsAudioObservation } from "./notifications/AudioObservationDetails";
 
 export function activate(host: ToposyncHost): void {
-  registerCameraPanels(host);
+  const text = (key: string, fallback: string) => host.i18n.t(key, {}, fallback);
+  const loadPanorama = () => import("./live/LivePanoramaView");
+  const LivePanoramaView = lazyView(() => loadPanorama().then(module => module.LivePanoramaView), text);
+  const LivePanoramaSelectorContent = lazyView(() => loadPanorama().then(module => module.LivePanoramaSelectorContent), text);
+  const LivePanoramaSelectorTrigger = lazyView(() => loadPanorama().then(module => module.LivePanoramaSelectorTrigger), text);
+  const CamerasSettingsPanelContent = lazyView(
+    () => import("./settings/CamerasSettingsPanel").then(module => module.CamerasSettingsPanelContent), text,
+  );
+  const { OnvifStateGateConfigCard, CameraMappingConfigCard, AreaRestrictionConfigCard } = registerCameraPanels(host);
   host.registerPipelineOperatorPanel({ id: "com.toposync.cameras.automatic-native", operatorId: "camera.onvif_state_gate",
     renderStatus: status => <AutomaticObservationStatus status={status} i18n={host.i18n} />,
     renderSummary: config => <p>{host.i18n.t(config.enabled === true ? "ext.cameras.automatic.native.qualified" : "ext.cameras.automatic.native.continuous")}{config.enabled === true && <><br />{host.i18n.t(config.fallback_to_video === true ? "ext.cameras.automatic.native.fallback" : "ext.cameras.automatic.native.no_fallback")}</>}</p>,
@@ -104,7 +107,8 @@ export function activate(host: ToposyncHost): void {
     render: ({ notificationCameraSources }) => <LivePanoramaView host={host} notificationCameraSources={notificationCameraSources} />,
   });
   host.registerSettingsPanel({
-    ...createCamerasSettingsPanel(host.ui),
+    ...CAMERAS_SETTINGS_PANEL,
+    render: props => <CamerasSettingsPanelContent ui={host.ui} {...props} />,
     hasDevices: settings => Array.isArray(settings.devices) && settings.devices.length > 0,
   });
   host.registerSettingsPanel({

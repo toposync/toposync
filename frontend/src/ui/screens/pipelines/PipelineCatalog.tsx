@@ -58,11 +58,24 @@ export function PipelineCatalog({ rows, create, onOpen, onOpenMetrics }: Props):
   useLayoutEffect(() => {
     if (!list.current || !saved) return;
     if (Number.isFinite(saved.top)) list.current.scrollTop = saved.top;
-    const target = Array.from(document.querySelectorAll<HTMLElement>(".pipelineCatalog [data-flow-action]"))
-      .find(button => button.dataset.flowAction === saved.target);
-    // WebKit may fire popstate before the editor releases its save lock.
-    const frame = requestAnimationFrame(() => (target ?? searchInput.current)?.focus({ preventScroll: true }));
-    return () => cancelAnimationFrame(frame);
+    // WebKit can return to this history entry while the save lock still makes the editor inert.
+    const screen = list.current.closest(".pipelinesRoot");
+    const restore = () => {
+      if (screen?.hasAttribute("inert")) {
+        observer.observe(screen, { attributeFilter: ["inert"] });
+        return;
+      }
+      observer.disconnect();
+      const target = Array.from(document.querySelectorAll<HTMLElement>(".pipelineCatalog [data-flow-action]"))
+        .find(button => button.dataset.flowAction === saved.target);
+      (target ?? searchInput.current)?.focus({ preventScroll: true });
+    };
+    const observer = new MutationObserver(restore);
+    const frame = requestAnimationFrame(restore);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [saved]);
 
   const renderRow = (row: PipelineRow) => {

@@ -39,7 +39,7 @@
   background: var(--panelSolid);
   box-shadow: var(--shadow);
 }
-.notificationsToggleButton .notificationsToggleBadge[data-unread=false] {
+.notificationsCollapsedRail .notificationsToggleBadge[data-unread=false] {
   background: var(--panelSolid);
   border: 1px solid var(--borderStrong);
   color: var(--muted);

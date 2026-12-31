@@ -36,7 +36,6 @@ import { Icon } from "../Icon";
 import { Viewport3D } from "../Viewport3D";
 import { MainViewport2D } from "../main2d/MainViewport2D";
 import { MainViewportVector2D } from "../main2d/MainViewportVector2D";
-import { MainGeographicViewport } from "../geographic/MainGeographicViewport";
 import {
   notificationImageItems,
   notificationDescription,
@@ -56,14 +55,18 @@ import { CaptureBrowser, type CaptureReadingState } from "../activity/CaptureBro
 import { LiveCaptures } from "../activity/LiveCaptures";
 import { NotificationSpacePreview } from "../notifications/NotificationSpacePreview";
 import { ActivitySelection } from "../notifications/ActivityView";
-import { ActivityMetrics, type MetricsReadingState } from "./pipelines/ActivityMetrics";
+import type { MetricsReadingState } from "./pipelines/ActivityMetrics";
 import "../activity/activityNavigation.css";
 import { HistoryPeriodFilter } from "../notifications/HistoryPeriodFilter";
 import { activityNow, defaultNotificationPeriod, formatCustomPeriod, isLivePeriod, periodFromSeconds, resolveNotificationPeriod, type NotificationPeriod, type NotificationTimeRange } from "../../util/notificationPeriod";
 import { VisualHistoryPreparation } from "../notifications/VisualHistoryPreparation";
-import { StreamsDashboard } from "../streams/StreamsDashboard";
+import { lazyView } from "../../../shared/lazyView";
+import { StreamsDashboard, viewText } from "../deferredViews";
 import { PipelineInspectionPanel } from "../streams/PipelineInspectionPanel";
 import { navigate, replace, usePathname } from "../router";
+
+const MainGeographicViewport = lazyView(() => import("../geographic/MainGeographicViewport").then(module => module.MainGeographicViewport), viewText);
+const ActivityMetrics = lazyView(() => import("./pipelines/ActivityMetrics").then(module => module.ActivityMetrics), viewText);
 
 type Props = {
   compositionName: string;
@@ -1462,10 +1465,12 @@ export function MainScreen({
         </button>
       </div>
       {viewportLoadingMessage ? (
-        <div className="viewportRoot mainViewportLoadingRoot">
-          <div className="mainViewportLoadingCard">
-            <div className="mainViewportLoadingSpinner" aria-hidden="true" />
-            <div className="mainViewportLoadingText">{viewportLoadingMessage}</div>
+        <div className={`registeredRenderView notificationSpatialViewport${notificationsOpen ? " withNotifications" : ""}`}>
+          <div className="viewportRoot mainViewportLoadingRoot" role="status">
+            <div className="mainViewportLoadingCard">
+              <div className="mainViewportLoadingSpinner" aria-hidden="true" />
+              <div className="mainViewportLoadingText">{viewportLoadingMessage}</div>
+            </div>
           </div>
         </div>
       ) : canReadPipelines && isActivityMode(renderMode) ? (
@@ -1742,7 +1747,7 @@ export function MainScreen({
             <div className="railHeader">
               {renderMode === "geographic" && <button type="button" className="iconButton geographicListToggle" aria-expanded={notificationsExpanded}
                 aria-label={t(notificationsExpanded ? "core.map.events_compact" : "core.map.events_expand")} onClick={() => setNotificationsExpanded(value => !value)}><Icon name={notificationsExpanded ? "chevron-down" : "chevron-up"} /></button>}
-              <div className="railTitle">{isFlowHistory ? (locale.startsWith("pt") ? "Detecções do fluxo" : "Flow detections") : t("core.ui.notifications")}</div>
+              <div className="railTitle" role="heading" aria-level={2}>{isFlowHistory ? (locale.startsWith("pt") ? "Detecções do fluxo" : "Flow detections") : t("core.ui.notifications")}</div>
               <div className="row">
                 <button
                   className={["iconButton", isNotificationDetailsOpen ? "iconButtonPrimary" : ""].filter(Boolean).join(" ")}
@@ -1811,10 +1816,9 @@ export function MainScreen({
                     <span>{noticeSummary}</span>
                     {canMarkNotificationsViewed && notificationsCount.unread_total > 0 &&
                       <button type="button" className="chipButton markAlertResults" onClick={onNotificationsViewed}
-                        title={t("core.ui.notifications.markResults")} aria-label={t("core.ui.notifications.markResults")}
                         disabled={markingNotificationsViewed}>
                         <Icon name={markingNotificationsViewed ? "spinner" : "check-double"} />
-                        {t("core.ui.notifications.markShort")}
+                        {t("core.ui.notifications.markResults")}
                       </button>}
                   </div>
                   {hasRepetitions && <label className="foldAlertToggle">
@@ -2083,8 +2087,8 @@ export function MainScreen({
               }}
             >
               <Icon name="bell" />
-              <span className="notificationsToggleBadge" aria-hidden="true" data-unread={notificationsCount.unread_total > 0}>{badgeLabel}</span>
             </button>
+            <span className="notificationsToggleBadge" aria-hidden="true" data-unread={notificationsCount.unread_total > 0}>{badgeLabel}</span>
           </div>
         )}
       </div>

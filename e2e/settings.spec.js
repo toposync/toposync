@@ -167,7 +167,7 @@ test("compositions can be created, renamed, and deleted", async ({ page, request
     const dialog2 = page.getByRole("dialog", { name: "Spaces" });
     await expect(dialog2).toBeVisible();
 
-    const selectButton = dialog2.getByRole("button", { name: createdName, exact: true });
+    const selectButton = dialog2.getByRole("button", { name: new RegExp("^" + escapeRegExp(createdName) + "(?: |$)") });
     const row = selectButton.locator("..");
     await row.getByRole("button", { name: "Rename space", exact: true }).click();
     const saveName = dialog2.getByRole("button", { name: "Save name", exact: true });

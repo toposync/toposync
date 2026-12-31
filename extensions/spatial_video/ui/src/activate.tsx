@@ -1,8 +1,7 @@
 import React from "react";
 import type { CompositionElement, ToposyncHost } from "@toposync/plugin-api";
 
-import { SpatialVideo3DView } from "./SpatialVideo3DView";
-import { SpatialVideoView } from "./SpatialVideoView";
+import { lazyView } from "../../../../frontend/shared/lazyView";
 import {
   readSpatialVideoSettings,
   SPATIAL_VIDEO_3D_RENDER_VIEW_ID,
@@ -20,6 +19,9 @@ function projectionAvailability({ elements }: { elements: CompositionElement[] }
 
 export function activate(host: ToposyncHost): void {
   host.i18n.registerTranslations(spatialVideoTranslations);
+  const text = (key: string, fallback: string) => host.i18n.t(key, {}, fallback);
+  const SpatialVideoView = lazyView(() => import("./views").then(module => module.SpatialVideoView), text);
+  const SpatialVideo3DView = lazyView(() => import("./views").then(module => module.SpatialVideo3DView), text);
   host.registerRenderView({
     id: SPATIAL_VIDEO_RENDER_VIEW_ID,
     group: "panorama",

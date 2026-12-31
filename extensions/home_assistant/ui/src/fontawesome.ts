@@ -48,9 +48,8 @@ export function loadFontAwesomeIconFamilies(): Promise<FontAwesomeIconFamilies> 
   if (iconFamilies) return Promise.resolve(iconFamilies);
   if (iconFamiliesPromise) return iconFamiliesPromise;
 
-  iconFamiliesPromise = import("@fortawesome/fontawesome-free/metadata/icon-families.json")
-    .then((m: any) => (m.default ?? m) as FontAwesomeIconFamilies)
-    .then((data) => {
+  iconFamiliesPromise = import("../solidIconFamiliesLoader.cjs!@fortawesome/fontawesome-free/metadata/icon-families.json")
+    .then(({ default: data }) => {
       iconFamilies = data;
       return data;
     })

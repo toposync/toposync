@@ -69,24 +69,27 @@ import { collectionPath, getPreviousPathname, navigate, replace, usePathname, us
 import { Viewport2D } from "./Viewport2D";
 import { ActivityMapElementTypes } from "./notifications/ActivityEvidenceMap";
 import { NavigableViewport } from "./NavigableViewport";
-import { ImageMaskEditor } from "./screens/pipelines/editor/panels/ImageDrawModals";
-import { CropRectangleDrawModal } from "./screens/pipelines/editor/panels/ImageDrawModals";
 import { createMeasurementLineElementType } from "./editor/measurementLineElementType";
 import { builtinNotificationRenderers, notificationPriority } from "./notifications/pipelinesNotifications";
 import { attachEphemeralImage, createEphemeralImageSession, withoutEphemeralImage, type EphemeralImageLease } from "./notifications/ephemeralImage";
-import { CompositionEditorScreen } from "./screens/CompositionEditorScreen";
 import {
   MainScreen,
   NOTIFICATIONS_FILTER_STORAGE_KEY,
   loadNotificationsFilter,
   type NotificationsFilter,
 } from "./screens/MainScreen";
-import { PipelinesScreen } from "./screens/PipelinesScreen";
-import { ProcessingServersScreen } from "./screens/ProcessingServersScreen";
-import { SettingsScreen } from "./screens/SettingsScreen";
-import { AccessScreen } from "./screens/AccessScreen";
-import { StreamsDashboard, type StreamsDashboardContext } from "./streams/StreamsDashboard";
-import { StreamTransportDebugScreen } from "./streams/StreamTransportDebugScreen";
+import type { StreamsDashboardContext } from "./streams/StreamsDashboard";
+import { lazyView } from "../../shared/lazyView";
+import { StreamsDashboard, viewText } from "./deferredViews";
+
+const CompositionEditorScreen = lazyView(() => import("./screens/CompositionEditorScreen").then(module => module.CompositionEditorScreen), viewText);
+const PipelinesScreen = lazyView(() => import("./screens/PipelinesScreen").then(module => module.PipelinesScreen), viewText);
+const ProcessingServersScreen = lazyView(() => import("./screens/ProcessingServersScreen").then(module => module.ProcessingServersScreen), viewText);
+const SettingsScreen = lazyView(() => import("./screens/SettingsScreen").then(module => module.SettingsScreen), viewText);
+const AccessScreen = lazyView(() => import("./screens/AccessScreen").then(module => module.AccessScreen), viewText);
+const StreamTransportDebugScreen = lazyView(() => import("./streams/StreamTransportDebugScreen").then(module => module.StreamTransportDebugScreen), viewText);
+const ImageMaskEditor = lazyView(() => import("./screens/pipelines/editor/panels/ImageDrawModals").then(module => module.ImageMaskEditor), viewText);
+const CropRectangleDrawModal = lazyView(() => import("./screens/pipelines/editor/panels/ImageDrawModals").then(module => module.CropRectangleDrawModal), viewText);
 
 type Screen = "main" | "editor";
 const AUTOMATIC_NOTICES_PREFIX = "/notifications/automatic/";

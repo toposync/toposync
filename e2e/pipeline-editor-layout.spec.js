@@ -304,7 +304,7 @@ for (const scenario of ["body", "install", "repair"]) {
 
 for (const locale of ["en", "pt-BR"]) {
   for (const width of [390, 1280]) {
-    test("gesture recipe labels and keyboard at " + width + " in " + locale, async ({ page }, info) => {
+    test("gesture recipe labels and keyboard at " + width + " in " + locale, async ({ page, browserName }, info) => {
       fixture.pipeline.graph.nodes = [];
       fixture.pipeline.graph.edges = [];
       await installGestureRecipeFixture(page);
@@ -321,7 +321,7 @@ for (const locale of ["en", "pt-BR"]) {
       await hands.focus();
       await page.keyboard.press("Space");
       await expect(hands).not.toBeChecked();
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
       await expect(recipe.getByRole("checkbox")).toHaveCount(1);
       await expect(recipe.getByRole("button")).toBeFocused();
       await expect(recipe.locator("button span")).toBeVisible();

@@ -346,7 +346,7 @@ function ScopedTimeline(props: Props & { scope: string }) {
               <div className="metricsRail" style={{ height: rows * 44 }} role="group" aria-label={t("core.ui.pipelines.telemetry.overview.images")}>
                 {bins.map(bin => {
                   const isActive = active === bin;
-                  const label = (bin.count === 1 ? t("core.metrics.one") : t("core.metrics.many", { count: bin.count.toLocaleString(locale) }))
+                  const label = (bin.count === 1 ? t("core.metrics.one") : t("core.metrics.many", { count: bin.count }))
                     + " · " + dateTime.format(bin.start * 1000) + " – " + dateTime.format(bin.end * 1000);
                   const tone = captureTone(bin.count, minimum, maximum);
                   const diameter = bin.count < 10 ? 24 : bin.count < 100 ? 28 : bin.count < 1000 ? 32 : 38;

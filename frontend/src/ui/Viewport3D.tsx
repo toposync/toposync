@@ -365,6 +365,7 @@ export function Viewport3D({
   const initialBoundsRef = useRef(initialBounds);
   const sceneBoundsRef = useRef<THREE.Box3 | null>(null);
   const sceneBoundsDirtyRef = useRef(true);
+  const preparingScene = useRef(false);
   const autoFrameNotificationRef = useRef(autoFrameNotification);
   const [cameraView, setCameraView] = useState<CameraView>(initialBounds ? "area" : "all");
   const cameraViewRef = useRef(cameraView);
@@ -682,7 +683,7 @@ export function Viewport3D({
 
     function frame(ts: number) {
       raf = 0;
-      if (document.hidden) {
+      if (document.hidden || preparingScene.current) {
         lastFrameTs = 0;
         return;
       }
@@ -1083,9 +1084,9 @@ export function Viewport3D({
       }
     }
 
-    for (const element of elements) {
+    const syncElement = (element: CompositionElement) => {
       const def = elementTypesById[element.type];
-      if (!def?.create3D) continue;
+      if (!def?.create3D) return;
 
       const existing = tracked.get(element.id);
       if (!existing || existing.type !== element.type) {
@@ -1121,7 +1122,7 @@ export function Viewport3D({
       }
 
       const entry = tracked.get(element.id);
-      if (!entry) continue;
+      if (!entry) return;
 
       if (
         entry.instance.object.position.x !== element.position.x ||
@@ -1140,13 +1141,15 @@ export function Viewport3D({
         changed = true;
       }
 
-      if (viewChanged || elementsContextChanged || !elementsEqual(entry.last, element)) {
+      // create3D already receives the full context. Reapplying it here would
+      // rebuild new geometry twice before its first frame.
+      if (existing === entry && (viewChanged || elementsContextChanged || !elementsEqual(entry.last, element))) {
         entry.instance.update?.(element, { elements });
         entry.last = element;
         changed = true;
       }
 
-      if (viewChanged && def.layerGroup === "walls") {
+      if (existing === entry && viewChanged && def.layerGroup === "walls") {
         applyGhostWalls(entry.instance.object, ghostWallsEnabled, ghostWallOpacityForTheme());
       }
       if (def.layerGroup === "areas") {
@@ -1156,12 +1159,37 @@ export function Viewport3D({
           applyPolygonOffsetUnits(entry.instance.object, 1 + stackIndex);
         }
       }
-    }
+    };
 
-    if (changed) {
-      sceneBoundsDirtyRef.current = true;
-      requestRenderRef.current?.();
-    }
+    // Yield between initial model creations, but present and frame the scene
+    // only once. Subsequent changes to an interactive scene remain synchronous.
+    const initial = tracked.size === 0 || preparingScene.current;
+    let index = 0;
+    let timer: number | undefined;
+    const advance = () => {
+      const deadline = performance.now() + 10;
+      while (index < elements.length) {
+        const element = elements[index++];
+        try {
+          syncElement(element);
+        } catch (error) {
+          // A faulty extension must not leave the rest of the scene waiting for a frame.
+          console.warn(`[Viewport3D:${element.type}]`, error);
+        }
+        if (initial && index < elements.length && performance.now() >= deadline) {
+          preparingScene.current = true;
+          timer = window.setTimeout(advance, 0);
+          return;
+        }
+      }
+      preparingScene.current = false;
+      if (changed || initial) {
+        sceneBoundsDirtyRef.current = true;
+        requestRenderRef.current?.();
+      }
+    };
+    advance();
+    return () => window.clearTimeout(timer);
   }, [
     elements,
     elementTypesById,

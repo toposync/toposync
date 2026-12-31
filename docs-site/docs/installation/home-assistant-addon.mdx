@@ -201,6 +201,8 @@ Notes:
 
 ## How to update
 
+Back up the add-on data and check the [release notes](https://github.com/toposync/toposync/releases) before updating. The 0.18 release series requires [migration on a copy of the configuration](https://github.com/toposync/toposync/blob/toposync-v0.18.0/docs/migracao-operadores-camera.md) for flows that use legacy `frigate.*` camera operators. The store update does not migrate those flows.
+
 In Home Assistant:
 
 1. Open `Settings`.
@@ -210,6 +212,7 @@ In Home Assistant:
 5. Restart the add-on after the update.
 
 If the update does not appear, open the Add-on Store menu and reload repositories.
+If the catalog still does not refresh, check available storage and the Supervisor logs before reinstalling anything.
 
 ## How to uninstall
 

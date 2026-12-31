@@ -10,6 +10,7 @@
 ### Upgrade Notes
 
 - Back up the data directory before upgrading. Keep the existing port and `/data` mount for Docker Compose.
+- If a flow uses legacy `frigate.*` camera operators, migrate a copy of its configuration with the [camera operator migration guide](docs/migracao-operadores-camera.md) before switching versions. The migration is not automatic.
 - Update external Toposync instances and dedicated processing servers separately from the Home Assistant add-ons.
 
 ## 0.17.0 - 2026-12-27

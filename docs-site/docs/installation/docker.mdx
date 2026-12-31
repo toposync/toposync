@@ -20,6 +20,8 @@ Public GHCR images can be pulled without signing in to Docker or GitHub.
 
 ## Image availability {/* #published-images */}
 
+Before upgrading an existing installation, check the [release notes](https://github.com/toposync/toposync/releases). Flows that use legacy `frigate.*` camera operators need to be [migrated on a copy of the configuration](https://github.com/toposync/toposync/blob/toposync-v0.18.0/docs/migracao-operadores-camera.md) before moving to the 0.18 release series. Keep a separate backup of the original.
+
 PyPI and GitHub releases can precede Docker publication. The current verified public CPU and CUDA release is 0.17.0. Moving tags `latest` and `cuda` may still resolve to an older release. Check the full reference from the chosen guide before installing. Set `TOPOSYNC_IMAGE` in your shell to that reference for this check. Unset it afterward so it cannot override the deployment file.
 
 ```bash

@@ -55,7 +55,8 @@ export function Modal({
       onWheel={stopPortalEventPropagation}
       onMouseDown={(e) => {
         e.stopPropagation();
-        if (e.target === e.currentTarget) onClose();
+        // The second press of a double click can land on the newly opened backdrop.
+        if (e.target === e.currentTarget && e.detail <= 1) onClose();
       }}
       role="presentation"
     >

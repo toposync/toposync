@@ -12,15 +12,35 @@ import { Modal } from "../Modal";
 import { GeographicCompositionLayer, type GeographicTarget } from "./GeographicCompositionLayer";
 import { MapNavigation } from "./MapNavigation";
 import { useMapConsent } from "./mapConsent";
-import { geographicViewport, projectAreaCorners } from "./projection";
+import type { Obstacle } from "../activity/SpatialLayout";
+import { SpatialMarkers } from "../activity/SpatialMarkers";
+import { SpatialContext } from "../activity/SpatialActivity";
+import { geographicViewport, projectAreaCorners, projectGeographicPoint } from "./projection";
 
 type MapView = { center: [number, number]; zoom: number };
 type Framing = "initial" | "all" | "notification";
 export type GeographicView = MapView & {
   compositionId: string;
   initialAreaKey?: string;
+  waitingForPosition?: boolean;
   target?: MapView & { notificationId: string | null; framing: Framing };
 };
+
+function GeographicCaptures({ map, positioned, obstacles }: {
+  obstacles: Map<string, Obstacle[]>;
+  map: L.Map;
+  positioned: Array<{ composition: Composition; reference: Georeference }>;
+}) {
+  const references = useMemo(() => new Map(positioned.map(item => [item.composition.id, item.reference])), [positioned]);
+  const size = map.getSize();
+  const occupied = positioned.flatMap(({ composition }) => obstacles.get(composition.id) ?? []);
+  return <SpatialMarkers width={size.x} height={size.y} obstacles={occupied} project={point => {
+    const reference = references.get(point.compositionId);
+    if (!reference) return null;
+    try { return projectGeographicPoint(map, reference, point); }
+    catch { return null; }
+  }} />;
+}
 
 export function GeographicMap({ viewState, editing = false, initialViewBounds, compositions, activeCompositionId, elementTypesById, notifications, notificationRenderers, activeNotificationId, framingNotificationId: requestedId = activeNotificationId, onAnchorChange, onActivate, onNotification, onImage }: {
   viewState?: React.MutableRefObject<GeographicView | null>; editing?: boolean;
@@ -46,8 +66,10 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
   // Preserve the existing opening fit without an area. Only an explicit choice
   // can request another fit when coordinates are missing at selection time.
   const framingNotificationId = initialArea ? requestedId : activeNotificationId;
+  // A new explicit selection in another view supersedes the saved map target,
+  // even when this composition has no configured opening area.
   const saved = useRef(viewState?.current?.compositionId === activeCompositionId && viewState.current.initialAreaKey === initialAreaKey
-    && (!initialArea || !framingNotificationId || viewState.current.target?.notificationId === framingNotificationId)
+    && (!requestedId || viewState.current.target?.notificationId === requestedId)
     ? viewState.current : null);
   const [selection, setSelection] = useState({
     compositionId: activeCompositionId,
@@ -74,7 +96,8 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
   const hasFrameRequest = Boolean(targetNotificationId && targetNotificationId === requestedId);
   const fitKey = JSON.stringify([activeCompositionId, targetNotificationId, initialAreaKey, hasFrameRequest]);
   const lastFitted = useRef(saved.current ? fitKey : null);
-  const pendingPosition = useRef<string | null>(null);
+  // An explicit request can still be outstanding after visiting another renderer.
+  const pendingPosition = useRef<string | null>(saved.current?.waitingForPosition && hasFrameRequest ? fitKey : null);
   const applyingView = useRef(false);
   const manualMovement = useRef(false);
   const [away, setAway] = useState(false);
@@ -148,7 +171,7 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
     if (requested === "notification") setLocatedNotificationId(framing === "notification" ? targetNotificationId : null);
     // A gesture cancels the automatic fit, but a new position still enables the frame button.
     if (latePosition && (framing !== "notification" || pendingPosition.current !== fitKey)) return false;
-    if (framing === "notification") pendingPosition.current = null;
+    if (requested === "notification") pendingPosition.current = hasFrameRequest && framing !== "notification" ? fitKey : null;
     if (!bounds.isValid()) { target.current = null; setAway(false); return false; }
     applyingView.current = true;
     map.fitBounds(bounds, { padding: [56, 56], maxZoom, animate: false });
@@ -158,9 +181,15 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
     applyingView.current = false;
     manualMovement.current = false;
     setAway(false);
-    if (viewState) viewState.current = { compositionId: activeCompositionId, initialAreaKey, center: target.current.center, zoom: target.current.zoom, target: target.current };
+    if (viewState) viewState.current = { compositionId: activeCompositionId, initialAreaKey, center: target.current.center,
+      zoom: target.current.zoom, target: target.current, waitingForPosition: pendingPosition.current !== null };
     return true;
-  }, [map, targetBounds, targetNotificationId, activeCompositionId, initialAreaKey, viewState, fitKey]);
+  }, [map, targetBounds, targetNotificationId, activeCompositionId, initialAreaKey, viewState, fitKey, hasFrameRequest]);
+  const notificationLocated = useCallback((id: string) => {
+    if (hasFrameRequest && id === targetNotificationId && id !== locatedNotificationId) {
+      recenter("notification", true);
+    }
+  }, [hasFrameRequest, targetNotificationId, locatedNotificationId, recenter]);
   useLayoutEffect(() => {
     if (!map) return;
     if (lastFitted.current === fitKey) {
@@ -181,7 +210,6 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
       lastFitted.current = fitKey;
     } else if (recenter()) {
       lastFitted.current = fitKey;
-      if (hasFrameRequest && target.current?.framing !== "notification") pendingPosition.current = fitKey;
     }
   }, [map, activeCompositionId, activeNotificationId, targetNotificationId, hasFrameRequest, locatedNotificationId, initialArea, initialAreaKey, fitKey, viewState, away, recenter]);
   useEffect(() => {
@@ -198,7 +226,8 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
     };
     const remember = () => {
       const center = map.getCenter();
-      if (viewState) viewState.current = { compositionId: activeCompositionId, initialAreaKey, center: [center.lat, center.lng], zoom: map.getZoom(), target: target.current ?? undefined };
+      if (viewState) viewState.current = { compositionId: activeCompositionId, initialAreaKey, center: [center.lat, center.lng],
+        zoom: map.getZoom(), target: target.current ?? undefined, waitingForPosition: pendingPosition.current !== null };
       if (manualMovement.current && !applyingView.current) { updateAway(); manualMovement.current = false; }
     };
     const movedManually = () => {
@@ -254,6 +283,13 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
     map.on("click", click);
     return () => { map.off("click", click); };
   }, [map, positioned, elementTypesById, onActivate]);
+  // Share each layer's screen projection. The same frame positions the captures and the map controls.
+  const layer = React.useContext(SpatialContext);
+  const showCaptures = !editing && Boolean(layer?.points.length);
+  const [obstacles, setObstacles] = useState(() => new Map<string, Obstacle[]>());
+  const reserve = useCallback((id: string, areas: Obstacle[]) => {
+    setObstacles(previous => new Map(previous).set(id, areas));
+  }, []);
   const showAll = framing === "initial" && !away;
   const returnLabel = !initialArea ? "core.map.recenter" :
     showAll ? "core.ui.initial_view.show_all" : "core.ui.initial_view.return";
@@ -285,7 +321,9 @@ export function GeographicMap({ viewState, editing = false, initialViewBounds, c
       {error && <p className="geographicError" role="status">{t(error)}</p>}
       {map && positioned.map(({ composition, reference }) => <GeographicCompositionLayer key={composition.id} map={map} composition={composition} reference={reference}
         elementTypesById={elementTypesById} notifications={notifications} notificationRenderers={notificationRenderers} activeNotificationId={activeNotificationId}
-        selected={composition.id === activeCompositionId} onChooseElements={setTargets} onActivate={onActivate} onNotification={onNotification} onImage={onImage} />)}
+        onNotificationLocated={notificationLocated}
+        selected={composition.id === activeCompositionId} onObstacles={showCaptures ? reserve : undefined} onChooseElements={setTargets} onActivate={onActivate} onNotification={onNotification} onImage={onImage} />)}
+      {showCaptures && map && <GeographicCaptures map={map} positioned={positioned} obstacles={obstacles} />}
       {editing && !positioned.length && <p className="geographicEmpty" role="status">{t("core.map.unpositioned")}</p>}
     </div>
     <Modal open={Boolean(configuration && (consent.decision === null || permissionOpen))} title={t("core.map.background")} onClose={() => { consent.choose(false); setPermissionOpen(false); }}>

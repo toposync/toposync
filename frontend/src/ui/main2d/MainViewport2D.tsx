@@ -253,7 +253,7 @@ export function MainViewport2D({
               />
             ) : null}
             <Main2DMarkers key={compositionId} elements={elements} elementTypesById={elementTypesById}
-              markers={markersStage} transform={transform} viewportSize={viewportSize} onElementActivated={onElementActivated} />
+              markers={markersStage} transform={transform} projectCapture={project} notificationPin={notificationPin} viewportSize={viewportSize} onElementActivated={onElementActivated} />
           </div>
         </>
       ) : null}

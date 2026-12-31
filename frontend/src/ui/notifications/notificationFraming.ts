@@ -33,8 +33,8 @@ export function fitNotificationPoints(width: number, height: number, points: Arr
   const maxX = Math.max(...valid.map(point => point.x));
   const minY = Math.min(...valid.map(point => point.y));
   const maxY = Math.max(...valid.map(point => point.y));
-  const scale = Math.min(Math.max(1, width - 112) / Math.max(160, maxX - minX),
-    Math.max(1, height - 160) / Math.max(160, maxY - minY));
+  const scale = Math.min(Math.max(1, width - Math.min(112, width / 2)) / Math.max(160, maxX - minX),
+    Math.max(1, height - Math.min(160, height * 0.6)) / Math.max(160, maxY - minY));
   return { scale, x: width / 2 - (minX + maxX) / 2 * scale,
-    y: (height + 48) / 2 - (minY + maxY) / 2 * scale };
+    y: (height + Math.min(48, height * 0.25)) / 2 - (minY + maxY) / 2 * scale };
 }

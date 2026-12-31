@@ -58,12 +58,18 @@ test("individual histories preserve gaps and identities in both overlays without
   try {
     const overlay = renderer.create3DOverlay!({compositionId:"yard",THREE:require("three")} as any, notification, actions)!;
     assert.deepEqual(overlay.bounds?.(), {minX:0,maxX:33,minZ:0,maxZ:8});
-    const lines = overlay.object.children.find(child => child.type === "LineSegments") as any;
-    assert.equal(lines.geometry.drawRange.count, 6);
-    const attribute = lines.geometry.getAttribute("position");
-    overlay.update?.(notification);
-    assert.equal(lines.geometry.getAttribute("position"), attribute);
-    assert.equal(lines.geometry.drawRange.count, 6);
+    const lines = overlay.object.children.find(child => child.type === "LineSegments2") as any;
+    assert.equal(lines.geometry.instanceCount, 3);
+    const attribute = lines.geometry.getAttribute("instanceStart");
+    const ends = lines.geometry.getAttribute("instanceEnd");
+    assert.deepEqual([0, 1, 2].map(i => [attribute.getX(i), ends.getX(i)]), [[0, 1], [2, 3], [5, 5]]);
+    overlay.update?.({ ...notification, payload: { ...notification.payload as object, status: "closed" } });
+    assert.equal(lines.geometry.getAttribute("instanceStart"), attribute);
+    assert.equal(lines.geometry.instanceCount, 3);
+    assert.ok(lines.material.linewidth >= 3);
+    assert.equal(lines.material.opacity, 1);
+    overlay.update?.(record("yard"));
+    assert.equal(lines.geometry.instanceCount, 0);
     overlay.dispose?.();
   } finally { (globalThis as any).document = previous; }
 });
@@ -76,12 +82,16 @@ test("recovered mapping keeps its explanation and legacy trails stay bounded", (
   const markup = require("react-dom/server").renderToStaticMarkup(renderNotificationSpatialStatus(notification));
   assert.match(markup, /notificationSpatialStatus/);
   assert.match(markup, /Camera settings did not match the calibration/);
+  const summary = require("react-dom/server").renderToStaticMarkup(renderNotificationSpatialStatus(notification, "list"));
+  assert.match(summary, /Partial trajectory/);
+  assert.doesNotMatch(summary, /Camera settings did not match the calibration/);
   const pin = renderer.create2DOverlay!({compositionId:"yard"}, notification, actions)!.pin()!;
   assert.equal(pin.trails?.[0]?.length, 512);
 });
 
 test("camera-only location explanations are secondary; explicit mapping failures and tracking remain prominent", () => {
   const event = { ...record(), payload: { data: { camera_id: "yard" } } };
+  assert.equal(renderNotificationSpatialStatus(event, "list"), null);
   assert.equal(renderNotificationSpatialStatus(event, "header"), null);
   assert.ok(renderNotificationSpatialStatus(event, "technical"));
   for (const notification of [
@@ -89,6 +99,7 @@ test("camera-only location explanations are secondary; explicit mapping failures
     { ...event, payload: { data: { camera_id: "yard", mapping: { status: "unmapped" } } } },
   ]) {
     assert.ok(renderNotificationSpatialStatus(notification, "header"));
+    assert.ok(renderNotificationSpatialStatus(notification, "list"));
     assert.equal(renderNotificationSpatialStatus(notification, "technical"), null);
   }
 });

@@ -1,4 +1,4 @@
-import type { CompositionElement, ElementType } from "@toposync/plugin-api";
+import type { CompositionElement, ElementType, RenderViewContext } from "@toposync/plugin-api";
 
 import { resolveAreaClipForElement } from "./areaClip";
 import type { CameraControlPointSet, CameraLiveView, CameraProjectionBoundaryEdge, ProjectionCandidate } from "./types";
@@ -180,24 +180,36 @@ export function mappedControlPointSets(element: CompositionElement): CameraContr
 
 const ROLE_ORDER = ["sub", "thumbnail", "main", "custom"];
 
+export function matchesNotificationSource(
+  cameras: RenderViewContext["notificationCameraSources"], cameraId: string, sourceId: string,
+): boolean {
+  if (!cameras) return true;
+  const sources = cameras.get(cameraId);
+  return !!sources && (!sources.size || sources.has(sourceId));
+}
+
 export function projectionOptions(
   elements: CompositionElement[],
   elementTypesById: Record<string, ElementType>,
   liveViews: CameraLiveView[],
+  notificationCameraSources?: RenderViewContext["notificationCameraSources"],
 ) {
   const groups: { element: CompositionElement; options: ProjectionCandidate[] }[] = [];
   for (const element of elements) {
     const props = readRecord(element.props);
     const cameraId = readString(props.camera_id);
     if (!cameraId || Object.prototype.hasOwnProperty.call(props, "panorama_mapping")) continue;
+    if (notificationCameraSources && !notificationCameraSources.has(cameraId)) continue;
     const sets = mappedControlPointSets(element).sort((a, b) => a.id.localeCompare(b.id));
     if (!sets.length && !Array.isArray(props.calibrated_views) && !Array.isArray(props.control_point_sets)) continue;
     const options: ProjectionCandidate[] = [];
     for (const view of liveViews) {
       if (!view.id || view.enabled === false || readString(view.camera_id) !== cameraId) continue;
+      if (notificationCameraSources && view.owner_kind === "pipeline_output") continue;
       for (const variant of view.variants ?? []) {
         if (!variant.id || variant.enabled === false) continue;
         const source = readString(variant.camera_source_id);
+        if (!matchesNotificationSource(notificationCameraSources, cameraId, source)) continue;
         const role = readString(variant.role);
         const compatible = sets.filter(({ stream_scope: scope }) => {
           const roles = scope?.compatible_roles?.length ? scope.compatible_roles : ["main", "sub"];

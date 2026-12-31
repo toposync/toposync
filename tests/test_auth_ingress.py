@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time
 
 from fastapi.testclient import TestClient
 import pytest
@@ -32,10 +33,12 @@ def test_ingress_auth_status_uses_forwarded_user_headers(tmp_path: Path, monkeyp
     }
 
     with _create_ingress_client(tmp_path, monkeypatch) as client:
+        before = time.time()
         response = client.get("/api/auth/status", headers=headers)
 
     assert response.status_code == 200
     payload = response.json()
+    assert before <= payload["server_time"] <= time.time()
     assert payload["mode"] == "ingress"
     assert payload["authenticated"] is True
     assert payload["requires_setup"] is False

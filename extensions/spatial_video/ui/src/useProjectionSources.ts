@@ -15,7 +15,8 @@ function poseKey(candidate: ProjectionCandidate): string {
 }
 
 export function useProjectionSources(
-  { compositionId, elements, elementTypesById }: Pick<RenderViewContext, "compositionId" | "elements" | "elementTypesById">,
+  { compositionId, elements, elementTypesById, notificationCameraSources }: Pick<RenderViewContext,
+    "compositionId" | "elements" | "elementTypesById" | "notificationCameraSources">,
   entries: RefObject<ReadonlyMap<string, { setId: string }>>,
 ) {
   const [catalog, setCatalog] = useState<Catalog>();
@@ -33,7 +34,8 @@ export function useProjectionSources(
     return () => controller.abort();
   }, [compositionId]);
 
-  const groups = useMemo(() => projectionOptions(elements, elementTypesById, items), [elements, elementTypesById, items]);
+  const groups = useMemo(() => projectionOptions(elements, elementTypesById, items, notificationCameraSources),
+    [elements, elementTypesById, items, notificationCameraSources]);
   const sources = useMemo(() => {
     const unique = new Map<string, ProjectionCandidate>();
     for (const { options } of groups) {

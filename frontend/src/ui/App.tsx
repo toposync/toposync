@@ -14,7 +14,6 @@ import type {
   CompositionElement,
   CompositionElementPatch,
   ElementType,
-  Notification,
   ThemeDefinition,
   GraphicsQuality,
   ViewSettings,
@@ -29,12 +28,10 @@ import {
   getComposition,
   getDevice,
   getNotification,
-  getNotificationsCount,
   getSettings,
   isAbortError,
   listCompositions,
   listNotifications,
-  markNotificationsViewed,
   emitEvent,
   patchExtensionSettings,
   setInstallationTimezone,
@@ -42,10 +39,14 @@ import {
   createAccessUser,
   startAccessUserPairing,
 } from "../util/api";
-import type { AppSettings, AuthUser, Composition, NotificationsCount } from "../util/api";
+import type { AppSettings, AuthUser, Composition, ReadableNotification as Notification } from "../util/api";
 import { compositionDisplayName } from "../util/compositionName";
 import { i18n, resolveLocalizedString } from "../util/i18n";
-import { resolveNotificationPeriod } from "../util/notificationPeriod";
+import {
+  activeTimeRange, defaultNotificationPeriod, isLivePeriod, isRollingPeriod, resolveNotificationPeriod, type NotificationTimeRange,
+} from "../util/notificationPeriod";
+import { useOutsideNotifications } from "./notifications/useOutsideNotifications";
+import { notificationSelection, useNotificationReadStatus } from "./notifications/useNotificationReadStatus";
 import { createExtensionRegistry, type ExtensionServices } from "../util/extensionRegistry";
 import { useExtensionActivation } from "./useExtensionActivation";
 import { ExtensionActivationNotice } from "./ExtensionActivationNotice";
@@ -221,11 +222,16 @@ function sortNotificationIdsByCreatedDesc(
     .sort((leftId, rightId) => compareNotificationsByCreatedDesc(byId[leftId], byId[rightId]));
 }
 
+function withinPeriod(notification: Notification, range?: NotificationTimeRange): boolean {
+  if (!range) return true;
+  const created = Date.parse(notification.createdAt ?? "") / 1000;
+  // A live insert and the device clock may share the very same millisecond.
+  return Number.isFinite(created) && created >= range.createdAfter &&
+    (range.rollingSeconds ? created <= range.createdBefore : created < range.createdBefore);
+}
+
 function notificationMatchesDataFilter(notification: Notification, filter: NotificationsFilter): boolean {
-  if (filter.timeRange) {
-    const created = Date.parse(notification.createdAt ?? "") / 1000;
-    if (!Number.isFinite(created) || created < filter.timeRange.createdAfter || created >= filter.timeRange.createdBefore) return false;
-  }
+  if (!withinPeriod(notification, activeTimeRange(filter.timeRange))) return false;
   const data = asRecord(asRecord(notification.payload).data);
   return Object.entries(filter.dataFilter ?? {}).every(([path, expected]) => {
     if (path === "@pipeline_name") {
@@ -282,7 +288,9 @@ function notificationFiltersEqual(left: NotificationsFilter, right: Notification
 function isOpenRealtimeNotification(notification: Notification | null | undefined): boolean {
   if (!notification) return false;
   const payload = asRecord(notification.payload);
-  return asString(payload.status, "").trim().toLowerCase() === "open" && payload.realtime === true;
+  const lifecycle = asString(payload.lifecycle, "").trim().toLowerCase();
+  return asString(payload.status, "").trim().toLowerCase() === "open" && payload.realtime === true &&
+    (!lifecycle || lifecycle === "open" || lifecycle === "update");
 }
 
 function defaultComposition(): Composition {
@@ -320,6 +328,7 @@ type AppProps = {
 type NotificationsState = {
   byId: Record<string, Notification>;
   visibleIds: string[];
+  ongoing?: { ids: string[]; truncated: boolean };
   resolvedOnServer?: boolean;
 };
 
@@ -328,22 +337,59 @@ function notificationHistoryRefreshMode(filter: NotificationsFilter, resolvedOnS
   return filter.automaticRuleId || filter.extension || resolvedOnServer ? "automatic" : "none";
 }
 
+function mergeNotification(existing: Notification | undefined, incoming: Notification): Notification {
+  if (!existing) return incoming;
+  // A page or individual request can finish after a newer stream event.
+  const stale = parseIsoMillis(incoming.updatedAt) < parseIsoMillis(existing.updatedAt);
+  return {
+    ...(stale ? existing : { ...existing, ...incoming }),
+    seq: incoming.seq ?? existing.seq,
+    viewed: existing.viewed === true || (incoming.viewed ?? existing.viewed),
+  };
+}
+
+function includeOngoing(filter: NotificationsFilter): boolean {
+  return Boolean(filter.timeRange && isLivePeriod(filter.period) && !filter.extension &&
+    !(filter.semantic && filter.query.trim()));
+}
+
+const ONGOING_LIMIT = 20;
+
+function ongoingGroup(ids: string[], byId: NotificationsState["byId"], truncated = false) {
+  // Match the server's separate, bounded list. These rows never join the
+  // filtered count, bulk read operation or cursor of the selected period.
+  const active = [...new Set(ids)].filter(id => isOpenRealtimeNotification(byId[id]));
+  active.sort((left, right) => parseIsoMillis(byId[right].updatedAt) - parseIsoMillis(byId[left].updatedAt)
+    || (byId[right].seq ?? 0) - (byId[left].seq ?? 0));
+  return { ids: active.slice(0, ONGOING_LIMIT), truncated: truncated || active.length > ONGOING_LIMIT };
+}
+
+function mergeOngoingPage(byId: NotificationsState["byId"], items: Notification[] = [], truncated = false) {
+  for (const item of items) byId[item.id] = mergeNotification(byId[item.id], withoutEphemeralImage(item));
+  return ongoingGroup(items.map(item => item.id), byId, truncated);
+}
+
 function mergeNotificationPage(
   prev: NotificationsState,
   pageNotifications: readonly Notification[],
-  options: { replaceVisible: boolean; filter: NotificationsFilter; resolvedOnServer?: boolean; ranked?: boolean },
+  options: {
+    replaceVisible: boolean; filter: NotificationsFilter; resolvedOnServer?: boolean; ranked?: boolean;
+    ongoing?: Notification[]; ongoingTruncated?: boolean;
+  },
 ): NotificationsState {
   const byId = { ...prev.byId };
   for (const raw of pageNotifications) {
     const notification = withoutEphemeralImage(raw);
-    const existing = byId[notification.id];
-    byId[notification.id] = existing ? { ...withoutEphemeralImage(existing), ...notification } : notification;
+    byId[notification.id] = mergeNotification(byId[notification.id], notification);
   }
 
+  const ongoing = options.replaceVisible
+    ? mergeOngoingPage(byId, options.ongoing, options.ongoingTruncated)
+    : prev.ongoing;
   const pageIds = pageNotifications.map((notification) => notification.id);
   const ranked = options.ranked ?? Boolean(options.filter.semantic && options.filter.query.trim());
   if (options.resolvedOnServer || options.filter.extension || options.filter.automaticRuleId) return {
-    byId, resolvedOnServer: true,
+    byId, ongoing, resolvedOnServer: true,
     visibleIds: ranked ? pageIds : sortNotificationIdsByCreatedDesc(
       options.replaceVisible ? pageIds : [...prev.visibleIds, ...pageIds], byId),
   };
@@ -359,7 +405,7 @@ function mergeNotificationPage(
   const nextIds = [...retainedVisibleIds, ...pageIds];
 
   return {
-    byId,
+    byId, ongoing,
     visibleIds: sortNotificationIdsByCreatedDesc(nextIds, byId),
   };
 }
@@ -372,13 +418,32 @@ function upsertNotificationInState(
   next = withoutEphemeralImage(next);
   if (filter.extension || filter.automaticRuleId) {
     const previous = prev.byId[next.id];
-    if (previous && Object.keys({ ...previous, ...next }).every(key => JSON.stringify((previous as unknown as Record<string, unknown>)[key]) === JSON.stringify((next as unknown as Record<string, unknown>)[key]))) return prev;
+    if (!previous) return prev;
+    // Per-user read metadata is not carried on the shared detail stream.
+    const keys = Object.keys({ ...previous, ...next }) as (keyof Notification)[];
+    if (keys.every(key => key === "seq" || key === "viewed" ||
+      JSON.stringify(previous[key]) === JSON.stringify(next[key]))) return prev;
     const byId = { ...prev.byId };
     delete byId[next.id];
     return { ...prev, byId, visibleIds: prev.visibleIds.filter(id => id !== next.id) };
   }
   const existing = prev.byId[next.id];
-  const merged = existing ? { ...withoutEphemeralImage(existing), ...next } : next;
+  const merged = mergeNotification(existing, next);
+  const range = activeTimeRange(filter.timeRange);
+  if (range && includeOngoing(filter) && notificationCreatedMillis(merged) / 1000 < range.createdAfter) {
+    const keep = isOpenRealtimeNotification(merged) &&
+      (prev.resolvedOnServer ? prev.ongoing?.ids.includes(next.id) : notificationMatchesFilter(merged, { ...filter, timeRange: undefined }));
+    if (!keep && !existing) return prev;
+    const byId = { ...prev.byId, [next.id]: merged };
+    const ids = (prev.ongoing?.ids ?? []).filter(id => id !== next.id);
+    if (keep) ids.push(next.id);
+    return {
+      ...prev, byId, ongoing: ongoingGroup(ids, byId, prev.ongoing?.truncated),
+      visibleIds: prev.visibleIds.filter(id => id !== next.id),
+    };
+  }
+  if (!existing && (prev.resolvedOnServer || (filter.semantic && filter.query.trim()) ||
+    !notificationMatchesFilter(merged, filter))) return prev;
   const byId = { ...prev.byId, [next.id]: merged };
   if (!notificationMatchesDataFilter(merged, filter)) return { ...prev, byId, visibleIds: prev.visibleIds.filter(id => id !== next.id) };
   // A relevância depende do modelo; eventos novos não entram por coincidência literal.
@@ -390,7 +455,7 @@ function upsertNotificationInState(
     visible.delete(next.id);
   }
   return {
-    byId,
+    ...prev, byId,
     visibleIds: sortNotificationIdsByCreatedDesc(visible, byId),
   };
 }
@@ -424,7 +489,25 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     byId: {},
     visibleIds: [],
   });
-  const [savedNotificationsFilter, setNotificationsFilter] = useState<NotificationsFilter>(() => loadNotificationsFilter());
+  const periodStorageKey = NOTIFICATIONS_FILTER_STORAGE_KEY + ".period." + (authUser?.id ?? authMode);
+  const [savedNotificationsFilter, setNotificationsFilter] = useState<NotificationsFilter>(() => {
+    const filter = loadNotificationsFilter();
+    try {
+      const preset = localStorage.getItem(periodStorageKey);
+      if (preset) {
+        const period = { preset } as NonNullable<NotificationsFilter["period"]>;
+        if (isRollingPeriod(period) || period.preset === "all") {
+          return { ...filter, period, timeRange: resolveNotificationPeriod(period) };
+        }
+      }
+    } catch { /* Storage can be unavailable inside a web view. */ }
+    return filter;
+  });
+  const lastLivePeriod = useRef(defaultNotificationPeriod());
+  const [requestedMetrics, setRequestedMetrics] = useState<{ pipelineName?: string; revision: number } | null>(null);
+  useEffect(() => {
+    if (pathname !== "/") setRequestedMetrics(null);
+  }, [pathname]);
   const automaticRuleId = pathname.startsWith(AUTOMATIC_NOTICES_PREFIX) ? pathname.slice(AUTOMATIC_NOTICES_PREFIX.length) : null;
   const pipelineName = pipelineHistoryScope(pathname);
   const scopedHistory = pipelineName !== null || automaticRuleId !== null;
@@ -436,19 +519,14 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
   const [notificationsRequestFilter, setNotificationsRequestFilter] = useState<NotificationsFilter>(notificationsFilter);
   const [notificationsSearchStatus, setNotificationsSearchStatus] = useState<import("../util/api").NotificationSearchStatus>();
   const [notificationsCursor, setNotificationsCursor] = useState<number | null>(null);
-  const [notificationsHasMore, setNotificationsHasMore] = useState(true);
   const [notificationsLoading, setNotificationsLoading] = useState(false);
   const [notificationsSyncRevision, setNotificationsSyncRevision] = useState(0);
   const [notificationsHistoryChanged, setNotificationsHistoryChanged] = useState(false);
   const notificationsResolvedOnServerRef = useRef(false);
   const notificationsLoadedFilterRef = useRef<NotificationsFilter | null>(null);
   useLayoutEffect(() => { notificationsResolvedOnServerRef.current = Boolean(notificationsState.resolvedOnServer); }, [notificationsState.resolvedOnServer]);
-  const [notificationsCount, setNotificationsCount] = useState<NotificationsCount>({
-    total: 0,
-    by_priority: { low: 0, medium: 0, high: 0 },
-    unread_total: 0,
-    unread_by_priority: { low: 0, medium: 0, high: 0 },
-  });
+  const [newLiveAlerts, setNewLiveAlerts] = useState(0);
+  const liveAlerts = useRef(new Set<string>());
   const [activeNotificationId, setActiveNotificationId] = useState<string | null>(null);
   const [historySource, setHistorySource] = useState<{ id: string; notification: Notification | null } | null>(null);
   const historySourceRef = useRef(historySource);
@@ -458,18 +536,11 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
   // Pixels exist only in this selected-detail lease, never notificationsState.
   const [activeImageLease, setActiveImageLease] = useState<EphemeralImageLease | null>(null);
   const activeImageSessionRef = useRef<ReturnType<typeof createEphemeralImageSession> | null>(null);
-  const lastUserInteractionTsRef = useRef<number>(Date.now());
-  const hasManualNotificationSelectionRef = useRef(false);
-  const notificationDetailsOpenRef = useRef(false);
-  const setNotificationDetailsOpen = useCallback((open: boolean) => {
-    notificationDetailsOpenRef.current = open;
-  }, []);
-  const markNotificationsViewedInFlightRef = useRef<Promise<void> | null>(null);
+  const [notificationDetailsOpen, setNotificationDetailsOpen] = useState(false);
   const notificationsFilterRef = useRef<NotificationsFilter>(notificationsRequestFilter);
   const notificationsListRequestRef = useRef(0);
   const notificationsListAbortRef = useRef<AbortController | null>(null);
   const notificationsMoreAbortRef = useRef<AbortController | null>(null);
-  const notificationsCountAbortRef = useRef<AbortController | null>(null);
   const activeNotificationFetchAbortRef = useRef<AbortController | null>(null);
   const activeNotificationRefreshAbortRef = useRef<AbortController | null>(null);
   const mainViewportReadyMarkedRef = useRef(false);
@@ -479,7 +550,7 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
   );
   useEffect(session.connect, [session]);
   const activeCompositionId = composition.id;
-  // A new item can become active automatically. Only a user selection should override the saved area.
+  // Only an explicit selection should override the saved area.
   const [requestedFrame, setRequestedFrame] = useState<{ compositionId: string; notificationId: string } | null>(null);
   const hasRequestedFrame = requestedFrame?.compositionId === activeCompositionId && requestedFrame.notificationId === activeNotificationId;
   useEffect(() => {
@@ -508,12 +579,19 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
   const drawingHistory = useMemo(() => new CompositionHistory(), [screen, generation]);
 
   useLayoutEffect(() => {
+    const { period, timeRange: _range, ...facets } = savedNotificationsFilter;
+    const remember = period && (isRollingPeriod(period) || period.preset === "all");
+    if (remember) lastLivePeriod.current = period;
     try {
-      localStorage.setItem(NOTIFICATIONS_FILTER_STORAGE_KEY, JSON.stringify(savedNotificationsFilter));
+      localStorage.setItem(NOTIFICATIONS_FILTER_STORAGE_KEY, JSON.stringify(facets));
+      // A fixed investigation is session-only. Keep the last live preset for this user.
+      if (remember) {
+        localStorage.setItem(periodStorageKey, period.preset);
+      }
     } catch {
       // ignore
     }
-  }, [savedNotificationsFilter]);
+  }, [savedNotificationsFilter, periodStorageKey]);
 
   useLayoutEffect(() => {
     notificationsFilterRef.current = notificationsRequestFilter;
@@ -524,6 +602,11 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     [notificationsState],
   );
 
+  const ongoingNotifications = useMemo(() => {
+    if (!includeOngoing(notificationsFilter) || notificationsError ||
+      !notificationFiltersEqual(notificationsFilter, notificationsRequestFilter)) return [];
+    return (notificationsState.ongoing?.ids ?? []).map(id => notificationsState.byId[id]).filter(Boolean);
+  }, [notificationsFilter, notificationsRequestFilter, notificationsError, notificationsState]);
   const selectedNotification = activeNotificationId && historySource?.id === activeNotificationId ? historySource.notification : activeNotificationId ? notificationsState.byId[activeNotificationId] ?? null : null;
   const activeNotification = useMemo(() => attachEphemeralImage(
     selectedNotification, backendAvailable ? activeImageLease : null,
@@ -541,8 +624,6 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
   useEffect(() => {
     return () => {
       abortNotificationListRequests();
-      notificationsCountAbortRef.current?.abort();
-      notificationsCountAbortRef.current = null;
       activeNotificationFetchAbortRef.current?.abort();
       activeNotificationFetchAbortRef.current = null;
       activeNotificationRefreshAbortRef.current?.abort();
@@ -554,9 +635,6 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     const currentRequestFilter = notificationsFilterRef.current;
     if (notificationFiltersEqual(currentRequestFilter, notificationsFilter)) return;
 
-    abortNotificationListRequests();
-    if (backendAvailable && mainViewportReady) setNotificationsLoading(true);
-
     if (!notificationFilterFacetsEqual(currentRequestFilter, notificationsFilter)) {
       setNotificationsRequestFilter(notificationsFilter);
       return;
@@ -567,7 +645,7 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     }, NOTIFICATIONS_QUERY_DEBOUNCE_MS);
 
     return () => window.clearTimeout(handle);
-  }, [abortNotificationListRequests, backendAvailable, mainViewportReady, notificationsFilter]);
+  }, [notificationsFilter]);
 
   const notificationRenderers = useMemo(
     () => [...Object.values(notificationRenderersById), ...builtinNotificationRenderers],
@@ -675,6 +753,7 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
 
   const canConfigure = authMode === "bypass" || authUser?.role === "owner" || authUser?.role === "admin";
   const canEditComposition = editorAccess?.composition ?? canConfigure;
+  const canReadPipelines = editorAccess?.pipelines_read ?? canConfigure;
   const compositionWriteAccess = useRef(canEditComposition);
   compositionWriteAccess.current = canEditComposition;
   const host: ExtensionServices = useMemo(
@@ -853,38 +932,52 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     };
   }, []);
 
-  useEffect(() => {
-    const bump = () => {
-      lastUserInteractionTsRef.current = Date.now();
-    };
-    window.addEventListener("pointerdown", bump, { capture: true });
-    window.addEventListener("keydown", bump, { capture: true });
-    window.addEventListener("wheel", bump, { capture: true, passive: true });
-    window.addEventListener("touchstart", bump, { capture: true, passive: true });
-    return () => {
-      window.removeEventListener("pointerdown", bump, true);
-      window.removeEventListener("keydown", bump, true);
-      window.removeEventListener("wheel", bump, true);
-      window.removeEventListener("touchstart", bump, true);
-    };
+  // Retain only in-flight reads. A simultaneous stream update wins even
+  // when the two timestamps round to the same millisecond.
+  type PendingRead = { id: string; latest?: Notification };
+  const pendingReads = useRef(new Set<PendingRead>());
+  const readNotification = useCallback(async (id: string, signal: AbortSignal) => {
+    const request: PendingRead = { id };
+    pendingReads.current.add(request);
+    try {
+      const result = await getNotification(id, { signal });
+      if (result.id !== id) throw new Error("Unexpected notification response");
+      const latest = request.latest;
+      return latest && parseIsoMillis(latest.updatedAt) >= parseIsoMillis(result.updatedAt) ? latest : result;
+    } finally {
+      pendingReads.current.delete(request);
+    }
   }, []);
 
-  const upsertNotification = useCallback((next: Notification, _op: "insert" | "update") => {
+  const upsertNotification = useCallback((next: Notification, realtime = false) => {
     activeImageSessionRef.current?.observe(next);
     const persistable = withoutEphemeralImage(next);
-    setHistorySource(previous => previous?.id === next.id && previous.notification ? { id: next.id, notification: persistable } : previous);
+    if (realtime) {
+      for (const request of pendingReads.current) {
+        if (request.id === next.id) request.latest = mergeNotification(request.latest, persistable);
+      }
+    }
+    setHistorySource(previous => previous?.id === next.id && previous.notification
+      ? { id: next.id, notification: mergeNotification(previous.notification, persistable) } : previous);
     setNotificationsState((prev) => upsertNotificationInState(prev, persistable, notificationsFilterRef.current));
   }, []);
 
-  const historyEndpoint = (filter: NotificationsFilter): string | undefined => {
-    if (filter.automaticRuleId) return "/api/notifications?" + new URLSearchParams({ automatic_rule_id: filter.automaticRuleId });
+  const historyEndpoint = useCallback((filter: NotificationsFilter): string | undefined => {
     if (!filter.extension) return undefined;
     const provider = notificationHistoryFilters[filter.extension.id];
     if (!provider) throw new Error("Notification selection unavailable");
     const endpoint = provider.endpoint(filter.extension.value);
     if (!endpoint) throw new Error("Notification selection unavailable");
     return endpoint;
-  };
+  }, [notificationHistoryFilters]);
+
+  const outside = useOutsideNotifications(notificationsRequestFilter, notificationsSyncRevision, historyEndpoint);
+  const { expired: moveOutside, reset: resetOutside, markViewed: markOutsideViewed } = outside;
+  const outsideItems = useMemo(() => {
+    const shown = new Set([...notificationsState.visibleIds, ...(notificationsState.ongoing?.ids ?? [])]);
+    return outside.items.filter(item => !shown.has(item.id)).map(item =>
+      mergeNotification(notificationsState.byId[item.id], item));
+  }, [outside.items, notificationsState]);
 
   const refreshHistorySource = useCallback(async () => {
     const id = historySourceRef.current?.id;
@@ -893,8 +986,7 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     const controller = new AbortController(); historySourceRead.current = controller;
     setHistorySource(previous => previous?.id === id ? { id, notification: null } : previous);
     try {
-      const notification = await getNotification(id, { signal: controller.signal });
-      if (notification.id !== id) throw new Error("Unexpected notification response");
+      const notification = await readNotification(id, controller.signal);
       if (!controller.signal.aborted) setHistorySource(previous => previous?.id === id ? { id, notification: withoutEphemeralImage(notification) } : previous);
     } catch {
       if (!controller.signal.aborted) {
@@ -902,11 +994,14 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
         setActiveNotificationId(previous => previous === id ? null : previous);
         setNotificationsState(previous => {
           const { [id]: removed, ...byId } = previous.byId;
-          return { byId, visibleIds: previous.visibleIds.filter(value => value !== id) };
+          return {
+            ...previous, byId, visibleIds: previous.visibleIds.filter(value => value !== id),
+            ongoing: ongoingGroup(previous.ongoing?.ids ?? [], byId, previous.ongoing?.truncated),
+          };
         });
       }
     }
-  }, []);
+  }, [readNotification]);
 
   useEffect(() => {
     const refresh = () => { void refreshHistorySource(); };
@@ -920,43 +1015,114 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     if (!provider) return;
     const invalidate = () => {
       abortNotificationListRequests();
+      resetOutside();
       setNotificationsState({ byId: {}, visibleIds: [] });
       setNotificationsRequestFilter(previous => ({ ...previous }));
     };
     const unsubscribe = provider.subscribe?.(invalidate);
     window.addEventListener("focus", invalidate);
     return () => { unsubscribe?.(); window.removeEventListener("focus", invalidate); };
-  }, [notificationHistoryFilters, notificationsRequestFilter.extension, abortNotificationListRequests]);
+  }, [notificationHistoryFilters, notificationsRequestFilter.extension, abortNotificationListRequests, resetOutside]);
 
   const activeNotificationIsOpenRealtime = useMemo(() => {
     return isOpenRealtimeNotification(activeNotification);
   }, [activeNotification]);
 
-  useEffect(() => {
-    if (!backendAvailable || firstSpacePending) return;
-    notificationsCountAbortRef.current?.abort();
-    const controller = new AbortController();
-    notificationsCountAbortRef.current = controller;
-    void (async () => {
-      try {
-        const count = await getNotificationsCount({ signal: controller.signal });
-        if (controller.signal.aborted) return;
-        setNotificationsCount(count);
-      } catch (err) {
-        if (isAbortError(err)) return;
-        console.error("Failed to load notifications count", err);
-      } finally {
-        if (notificationsCountAbortRef.current === controller) notificationsCountAbortRef.current = null;
-      }
-    })();
-    return () => {
-      controller.abort();
-    };
-  }, [backendAvailable, firstSpacePending, notificationsSyncRevision]);
+  const clearNotification = useCallback(() => {
+    historySourceRead.current?.abort();
+    setHistorySource(null);
+    setActiveNotificationId(null);
+    setRequestedFrame(null);
+  }, []);
 
+  const recordViewed = useCallback((ids: ReadonlySet<string>) => {
+    markOutsideViewed(ids);
+    setHistorySource(previous => previous?.notification && ids.has(previous.id)
+      ? { ...previous, notification: { ...previous.notification, viewed: true } } : previous);
+    setNotificationsState(previous => {
+      const byId = { ...previous.byId };
+      for (const id of ids) if (byId[id]) byId[id] = { ...byId[id], viewed: true };
+      return { ...previous, byId };
+    });
+  }, [markOutsideViewed]);
+  const { count: notificationsCount, refreshCount, invalidateCount, markSelection, canMark, pending, failed, selectionChanged } = useNotificationReadStatus({
+    enabled: backendAvailable && !firstSpacePending,
+    filter: notificationsRequestFilter,
+    items: notifications,
+    loadingPage: notificationsLoading,
+    syncRevision: notificationsSyncRevision,
+    selectedDetailId: notificationDetailsOpen && selectedNotification && !selectedNotification.viewed &&
+      !notificationsState.byId[selectedNotification.id]?.viewed ? selectedNotification.id : null,
+    onViewed: recordViewed,
+  });
+
+  // Some providers expose the last sequence even on the last page. Only
+  // a complete server count for this exact selection can disprove the cursor.
+  const notificationsHasMore = notificationsCursor != null &&
+    (notificationsCount.through_seq == null || notifications.length < notificationsCount.total);
+  const activeNotificationOutsidePeriod = Boolean(activeNotification &&
+    !withinPeriod(activeNotification, activeTimeRange(notificationsFilter.timeRange)));
+  const period = notificationsFilter.period;
+  const periodKey = JSON.stringify(period);
+  const previousPeriod = useRef(periodKey);
+  useEffect(() => {
+    // A moving cutoff may transfer a selected alert to the lower section.
+    // Keep the focus until the reader clears it or chooses a different period.
+    if (previousPeriod.current !== periodKey && activeNotificationOutsidePeriod) clearNotification();
+    previousPeriod.current = periodKey;
+  }, [activeNotificationOutsidePeriod, periodKey, clearNotification]);
+  useEffect(() => {
+    liveAlerts.current.clear();
+    setNewLiveAlerts(0);
+  }, [period?.preset, period?.start, period?.end, period?.startTime, period?.endTime]);
+
+  const visibleItems = useRef(notifications);
+  useLayoutEffect(() => { visibleItems.current = notifications; }, [notifications]);
+  useEffect(() => {
+    if (!backendAvailable || scopedHistory || !period || period.preset === "all" || period.preset === "custom") return;
+    const updateWindow = () => {
+      if (document.hidden) return;
+      if (!isRollingPeriod(period)) {
+        // A civil day can end before or after 24 hours.
+        const range = resolveNotificationPeriod(period);
+        if (range?.createdAfter !== notificationsFilter.timeRange?.createdAfter) {
+          setNotificationsFilter(previous => previous.period === period ? { ...previous, timeRange: range } : previous);
+        }
+        return;
+      }
+      const range = activeTimeRange(notificationsFilter.timeRange);
+      // Semantic results are ranked, so the oldest item need not be last.
+      const expiredItems = visibleItems.current.filter(item => !withinPeriod(item, range));
+      if (!expiredItems.length) return;
+      moveOutside(expiredItems);
+      refreshCount();
+      setNotificationsState(previous => {
+        const ids = previous.visibleIds.filter(id => withinPeriod(previous.byId[id], range));
+        if (ids.length === previous.visibleIds.length) return previous;
+        const expired = includeOngoing(notificationsFilter) ? previous.visibleIds.filter(id => {
+          const item = previous.byId[id];
+          return isOpenRealtimeNotification(item) && !withinPeriod(item, range);
+        }) : [];
+        const ongoing = ongoingGroup([...(previous.ongoing?.ids ?? []), ...expired], previous.byId, previous.ongoing?.truncated);
+        const byId: NotificationsState["byId"] = {};
+        for (const id of [...ids, ...ongoing.ids]) byId[id] = previous.byId[id];
+        if (activeNotificationId && previous.byId[activeNotificationId]) byId[activeNotificationId] = previous.byId[activeNotificationId];
+        return { ...previous, visibleIds: ids, ongoing, byId };
+      });
+    };
+    const timer = window.setInterval(updateWindow, isRollingPeriod(period) ? 5_000 : 30_000);
+    document.addEventListener("visibilitychange", updateWindow);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", updateWindow);
+    };
+  }, [backendAvailable, scopedHistory, period, notificationsFilter, activeNotificationId, refreshCount, moveOutside]);
+
+  const historyProvider = notificationsRequestFilter.extension && notificationHistoryFilters[notificationsRequestFilter.extension.id];
+  const waitingForProvider = Boolean(notificationsRequestFilter.extension && !historyProvider && !allExtensionsLoaded);
   useEffect(() => {
     if (!backendAvailable) return;
-    if (!mainViewportReady || (notificationsRequestFilter.extension && !notificationHistoryFilters[notificationsRequestFilter.extension.id] && !allExtensionsLoaded)) {
+    if (!mainViewportReady || waitingForProvider) {
       setNotificationsLoading(true);
       return;
     }
@@ -971,9 +1137,8 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     setNotificationsHistoryChanged(false);
     setNotificationsSearchStatus(undefined);
     setNotificationsError(false);
-    setNotificationsHasMore(true);
     if (!notificationsLoadedFilterRef.current || !notificationFiltersEqual(notificationsLoadedFilterRef.current, notificationsRequestFilter)) {
-      setNotificationsState((prev) => notificationsRequestFilter.extension ? { byId: {}, visibleIds: [] } : ({ ...prev, visibleIds: [] }));
+      setNotificationsState((prev) => notificationsRequestFilter.extension ? { byId: {}, visibleIds: [] } : ({ ...prev, visibleIds: [], ongoing: undefined }));
     }
 
     void (async () => {
@@ -981,13 +1146,9 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
         const page = await listNotifications({
           before: null,
           limit: 40,
-          priorities: notificationsRequestFilter.priorities,
-          types: notificationsRequestFilter.types,
-          query: notificationsRequestFilter.query,
+          ...notificationSelection(notificationsRequestFilter),
+          includeOngoing: includeOngoing(notificationsRequestFilter),
           semantic: notificationsRequestFilter.semantic,
-          createdAfter: notificationsRequestFilter.timeRange?.createdAfter,
-          createdBefore: notificationsRequestFilter.timeRange?.createdBefore,
-          dataFilter: notificationsRequestFilter.dataFilter,
           historyEndpoint: historyEndpoint(notificationsRequestFilter),
           signal: controller.signal,
         });
@@ -1002,17 +1163,17 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
           mergeNotificationPage(prev, page.notifications ?? [], {
             replaceVisible: true,
             filter: notificationsRequestFilter,
+            ongoing: includeOngoing(notificationsRequestFilter) ? page.ongoing : undefined,
+            ongoingTruncated: page.ongoing_truncated,
             ranked: page.search?.mode === "semantic_visual" || page.search?.mode === "semantic_text",
             resolvedOnServer: Boolean((notificationsRequestFilter.timeRange && notificationsRequestFilter.query.trim()) || page.search?.time_range || page.search?.reason === "installation_timezone_required"),
           }),
         );
         setNotificationsSearchStatus(page.search);
         setNotificationsCursor(page.next_cursor ?? null);
-        setNotificationsHasMore(page.next_cursor != null);
       } catch (err) {
         if (isAbortError(err) || controller.signal.aborted || notificationsListRequestRef.current !== requestId) return;
         setNotificationsError(true);
-        setNotificationsHasMore(false);
         console.error("Failed to load notifications", err);
       } finally {
         if (notificationsListAbortRef.current === controller) notificationsListAbortRef.current = null;
@@ -1023,22 +1184,40 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     return () => {
       controller.abort();
     };
-  }, [abortNotificationListRequests, backendAvailable, mainViewportReady, notificationsRequestFilter, notificationHistoryFilters, allExtensionsLoaded, notificationsSyncRevision]);
+  }, [abortNotificationListRequests, backendAvailable, mainViewportReady, notificationsRequestFilter, historyProvider, waitingForProvider, notificationsSyncRevision]);
 
+  // Closing one of the 20 displayed observations can reveal a previously
+  // hidden one. Refill just this group without resetting the history cursor.
+  const refillOngoing = notificationsState.ongoing?.truncated &&
+    notificationsState.ongoing.ids.length < ONGOING_LIMIT && includeOngoing(notificationsRequestFilter);
   useEffect(() => {
-    if (scopedHistory) {
-      const loaded = notificationsLoadedFilterRef.current;
-      if (!loaded || !notificationFiltersEqual(loaded, notificationsFilter)) return;
-      if (!notifications.some(item => item.id === activeNotificationId)) setActiveNotificationId(notifications[0]?.id ?? null);
-      return;
-    }
-    if (activeNotificationId && (notificationsState.byId[activeNotificationId] || historySource?.id === activeNotificationId)) return;
-    if (notifications.length > 0) {
-      setActiveNotificationId(notifications[0].id);
-      return;
-    }
-    if (activeNotificationId) setActiveNotificationId(null);
-  }, [activeNotificationId, historySource, notifications, notificationsState.byId, scopedHistory, notificationsFilter]);
+    if (!refillOngoing || notificationsLoading || notificationsError) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void listNotifications({
+        ...notificationSelection(notificationsRequestFilter),
+        includeOngoing: true, limit: 1, signal: controller.signal,
+      }).then(page => {
+        if (controller.signal.aborted) return;
+        setNotificationsState(previous => {
+          if (!previous.ongoing?.truncated) return previous;
+          const byId = { ...previous.byId };
+          const ongoing = mergeOngoingPage(byId, page.ongoing, page.ongoing_truncated);
+          return { ...previous, byId, ongoing };
+        });
+      }).catch(error => {
+        if (!isAbortError(error)) console.warn("Ongoing notifications unavailable", error);
+      });
+    }, 500);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [refillOngoing, notificationsRequestFilter, notificationsLoading, notificationsError]);
+
+  // Entering or leaving a scoped history must never select the first row.
+  const historyScope = scopedHistory ? pathname : null;
+  useEffect(() => { clearNotification(); }, [historyScope, clearNotification]);
+
+  const selectedId = useRef(activeNotificationId);
+  useLayoutEffect(() => { selectedId.current = activeNotificationId; }, [activeNotificationId]);
 
   useEffect(() => {
     if (!backendAvailable || firstSpacePending) return;
@@ -1047,8 +1226,13 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     // This global stream is intentionally separate from the selected-notification stream below.
     // The list/cache must keep receiving global realtime updates while details track one item.
     const es = new EventSource(resolveToposyncUrl("/api/notifications/stream"));
-    const clearHistory = () => {
+    let interrupted: { id: string; controller: AbortController } | null = null;
+    const clearHistory = (keepFocus = false) => {
+      const id = selectedId.current ?? (interrupted?.controller.signal.aborted ? null : interrupted?.id);
+      interrupted = null;
       abortNotificationListRequests();
+      invalidateCount();
+      resetOutside();
       activeNotificationFetchAbortRef.current?.abort();
       activeNotificationRefreshAbortRef.current?.abort();
       historySourceRead.current?.abort();
@@ -1056,6 +1240,28 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
       setNotificationsState({ byId: {}, visibleIds: [] });
       setHistorySource(null);
       setActiveNotificationId(null);
+      // Keep no notification data or pixels during an outage. A different
+      // selection, explicit clear or invalidation cancels the pending intent.
+      if (keepFocus && id) {
+        const controller = new AbortController();
+        historySourceRead.current = controller;
+        interrupted = { id, controller };
+      }
+    };
+    const restoreFocus = async () => {
+      const pending = interrupted;
+      if (!pending || pending.controller.signal.aborted) return;
+      const { id, controller } = pending;
+      try {
+        const notification = withoutEphemeralImage(await readNotification(id, controller.signal));
+        if (closed || controller.signal.aborted) return;
+        setHistorySource({ id, notification });
+        setActiveNotificationId(id);
+      } catch {
+        // The individual read may now be denied. Never restore from cache.
+      } finally {
+        if (interrupted === pending) interrupted = null;
+      }
     };
     const notifyActivity = () => window.dispatchEvent(new Event("toposync:activity-update"));
     const activityChanged = () => { clearHistory(); resync(); notifyActivity(); };
@@ -1074,52 +1280,59 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
         }
       }, 500);
     };
-    es.onopen = () => { resync(); notifyActivity(); };
+    let opened = false;
+    es.onopen = () => {
+      // If the stream is already listening before the initial read, the list
+      // needs no second fetch. Close a possible gap immediately otherwise.
+      if (opened) resync();
+      else if (notificationsLoadedFilterRef.current || notificationsListAbortRef.current) {
+        setNotificationsSyncRevision(value => value + 1);
+      }
+      opened = true;
+      void restoreFocus();
+      notifyActivity();
+    };
     es.onmessage = (ev) => {
       try {
         const parsed = JSON.parse(ev.data ?? "{}") as { op?: string; notification?: Notification };
-        if (parsed.op === "resync" || parsed.op === "invalidate") { activityChanged(); return; }
+        if (parsed.op === "invalidate") { activityChanged(); return; }
+        if (parsed.op === "resync") { clearHistory(true); void restoreFocus(); resync(); notifyActivity(); return; }
         const op = parsed.op === "update" ? "update" : "insert";
         const notif = parsed.notification;
         if (!notif || typeof notif.id !== "string") return;
-        upsertNotification(notif, op);
+        const filter = notificationsFilterRef.current;
         if (notif.type === "occurrences.activity") notifyActivity();
-        resync(false);
-
-        if (op === "insert") {
-          const bucket = notificationPriority(notif);
-          setNotificationsCount((prev) => ({
-            total: prev.total + 1,
-            by_priority: { ...prev.by_priority, [bucket]: prev.by_priority[bucket] + 1 },
-            unread_total: prev.unread_total + 1,
-            unread_by_priority: {
-              ...prev.unread_by_priority,
-              [bucket]: prev.unread_by_priority[bucket] + 1,
-            },
-          }));
-
-          const now = Date.now();
-          const idle = now - lastUserInteractionTsRef.current > 12_000;
-          const allowAuto = !notificationDetailsOpenRef.current && (!hasManualNotificationSelectionRef.current || idle);
-          if (allowAuto && !notificationsFilterRef.current.automaticRuleId && !notificationsFilterRef.current.dataFilter?.["@pipeline_name"]) setActiveNotificationId(notif.id);
+        if (!isLivePeriod(filter.period) && !withinPeriod(notif, filter.timeRange)) {
+          if (op === "insert" && notificationPriority(notif) === "high" && !liveAlerts.current.has(notif.id)) {
+            liveAlerts.current.add(notif.id);
+            setNewLiveAlerts(liveAlerts.current.size);
+          }
+          return;
         }
+        upsertNotification(op === "insert" ? { ...notif, viewed: notif.viewed ?? false } : notif, true);
+        resync(false);
+        refreshCount();
       } catch (err) {
         console.warn("Failed to parse notifications SSE", err);
       }
     };
     es.onerror = (err) => {
       if (closed) return;
-      clearHistory();
+      clearHistory(true);
+      // The server may close a stream on permission loss. Only repopulate
+      // with a fresh authorized read, including during reconnect backoff.
+      resync();
       console.warn("Notifications SSE error", err);
     };
 
     return () => {
       closed = true;
+      interrupted?.controller.abort();
       clearTimeout(refreshTimer);
       window.removeEventListener("toposync:activity-changed", activityChanged);
       es.close();
     };
-  }, [backendAvailable, firstSpacePending, upsertNotification, abortNotificationListRequests]);
+  }, [backendAvailable, firstSpacePending, upsertNotification, readNotification, abortNotificationListRequests, refreshCount, invalidateCount, resetOutside]);
 
   useEffect(() => {
     if (!backendAvailable) return;
@@ -1140,10 +1353,10 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
       if (refreshPending) { refreshRequested = true; return; }
       refreshPending = true;
       refreshRequested = false;
-      void getNotification(activeNotificationId, { signal: controller.signal })
+      void readNotification(activeNotificationId, controller.signal)
       .then((notif) => {
         if (controller.signal.aborted) return;
-        upsertNotification(notif, "update");
+        upsertNotification(notif);
       })
       .catch((err) => {
         if (isAbortError(err)) return;
@@ -1173,11 +1386,10 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
           return;
         }
         if (parsed.op === "resync") { imageSession.clear(); refreshSelectedNotification(); return; }
-        const op = parsed.op === "update" ? "update" : "insert";
         const notif = parsed.notification;
         if (!notif || typeof notif.id !== "string" || notif.id !== activeNotificationId) { imageSession.clear(); return; }
         imageSession.receive(notif);
-        upsertNotification(notif, op);
+        upsertNotification(notif, true);
       } catch (err) {
         imageSession.clear();
         console.warn("Failed to parse notification detail SSE");
@@ -1197,7 +1409,7 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
       setActiveImageLease((current) => current?.notificationId === activeNotificationId ? null : current);
       es.close();
     };
-  }, [activeNotificationId, backendAvailable, upsertNotification]);
+  }, [activeNotificationId, backendAvailable, upsertNotification, readNotification]);
 
   useEffect(() => {
     if (!backendAvailable) return;
@@ -1208,10 +1420,10 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
       activeNotificationRefreshAbortRef.current?.abort();
       const controller = new AbortController();
       activeNotificationRefreshAbortRef.current = controller;
-      void getNotification(activeNotificationId, { signal: controller.signal })
+      void readNotification(activeNotificationId, controller.signal)
         .then((notif) => {
           if (controller.signal.aborted) return;
-          upsertNotification(notif, "update");
+          upsertNotification(notif);
         })
         .catch((err) => {
           if (isAbortError(err)) return;
@@ -1228,7 +1440,7 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
       activeNotificationRefreshAbortRef.current?.abort();
       activeNotificationRefreshAbortRef.current = null;
     };
-  }, [activeNotificationId, activeNotificationIsOpenRealtime, backendAvailable, upsertNotification]);
+  }, [activeNotificationId, activeNotificationIsOpenRealtime, backendAvailable, upsertNotification, readNotification]);
 
   const moveHistory = useCallback((direction: "undo" | "redo") => {
     if (screen !== "editor" || !session.canEdit(generation)) return;
@@ -1351,14 +1563,9 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
       const page = await listNotifications({
         before: notificationsCursor,
         limit: 40,
-        priorities: filter.priorities,
-        types: filter.types,
-        query: filter.query,
-        dataFilter: filter.dataFilter,
+        ...notificationSelection(filter),
         historyEndpoint: historyEndpoint(filter),
         semantic: filter.semantic,
-        createdAfter: filter.timeRange?.createdAfter,
-        createdBefore: filter.timeRange?.createdBefore,
         signal: controller.signal,
       });
       if (controller.signal.aborted || notificationsListRequestRef.current !== requestId) return;
@@ -1368,7 +1575,6 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
         hasMore: page.next_cursor != null,
       });
       setNotificationsCursor(page.next_cursor ?? null);
-      setNotificationsHasMore(page.next_cursor != null);
       if (page.notifications.length === 0) return;
       setNotificationsState((prev) =>
         mergeNotificationPage(prev, page.notifications, {
@@ -1381,7 +1587,6 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     } catch (err) {
       if (isAbortError(err) || controller.signal.aborted || notificationsListRequestRef.current !== requestId) return;
       setNotificationsState(previous => filter.extension ? { byId: {}, visibleIds: [] } : ({ ...previous, visibleIds: [] }));
-      setNotificationsHasMore(false);
       setNotificationsCursor(null);
       setNotificationsError(true);
       console.error("Failed to load more notifications", err);
@@ -1391,41 +1596,33 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
     }
   }, [backendAvailable, notificationsCursor, notificationsHasMore, notificationsLoading, notificationHistoryFilters]);
 
-  const markNotificationsAsViewed = useCallback(() => {
-    if (!backendAvailable) return;
-    if (markNotificationsViewedInFlightRef.current) return;
-
-    const promise = (async () => {
-      try {
-        const count = await markNotificationsViewed();
-        setNotificationsCount(count);
-      } catch (err) {
-        console.error("Failed to mark notifications viewed", err);
-      } finally {
-        markNotificationsViewedInFlightRef.current = null;
-      }
-    })();
-
-    markNotificationsViewedInFlightRef.current = promise;
-  }, [backendAvailable]);
-
-  const selectNotification = useCallback((notificationId: string) => {
-    setHistorySource(previous => previous?.id === notificationId ? previous : null);
+  const selectNotification = useCallback((notificationId: string, outsideItem?: Notification) => {
+    historySourceRead.current?.abort();
+    if (outsideItem) {
+      const notification = withoutEphemeralImage(outsideItem);
+      setHistorySource({ id: notificationId, notification });
+      setNotificationsState(previous => ({ ...previous, byId: {
+        ...previous.byId, [notificationId]: mergeNotification(previous.byId[notificationId], notification),
+      } }));
+    } else {
+      setHistorySource(previous => previous?.id === notificationId ? previous : null);
+    }
     setActiveNotificationId(notificationId);
     setRequestedFrame({ compositionId: session.current.id, notificationId });
-    hasManualNotificationSelectionRef.current = true;
-    lastUserInteractionTsRef.current = Date.now();
   }, [session]);
 
   const openHistoryNotification = useCallback(async (id: string) => {
-    const notification = await getNotification(id);
-    if (notification.id !== id) throw new Error("Unexpected notification response");
+    historySourceRead.current?.abort();
+    const controller = new AbortController();
+    historySourceRead.current = controller;
+    const notification = await readNotification(id, controller.signal);
+    if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
     setNotificationsState(previous => ({ ...previous,
-      byId: { ...previous.byId, [id]: withoutEphemeralImage(notification) },
+      byId: { ...previous.byId, [id]: mergeNotification(previous.byId[id], withoutEphemeralImage(notification)) },
     }));
     selectNotification(id);
     setHistorySource({ id, notification: withoutEphemeralImage(notification) });
-  }, [selectNotification]);
+  }, [readNotification, selectNotification]);
 
   const markMainViewportReady = useCallback(() => {
     if (!mainViewportReadyMarkedRef.current) {
@@ -1605,6 +1802,12 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
       ) : normalizedPathname.startsWith("/settings/pipelines") ? (
         <PipelinesScreen
           onClose={closeSettingsChild}
+          onOpenMetrics={canReadPipelines ? pipelineName => {
+            clearNotification();
+            setRequestedMetrics(previous => ({ pipelineName, revision: (previous?.revision ?? 0) + 1 }));
+            setScreen("main");
+            navigate("/");
+          } : undefined}
           onOpenProcessingServers={serverId => serverId
             ? navigate("/settings/processing-servers?" + new URLSearchParams({ server: serverId }))
             : openProcessingServersSettings()}
@@ -1700,6 +1903,11 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
           notificationsError={notificationsError}
           notificationDetailPanels={Object.values(notificationDetailPanelsById)}
           notifications={visibleHistory}
+          outsideNotifications={backendAvailable && !scopedHistory && notificationsFilter.timeRange &&
+            notificationFiltersEqual(notificationsFilter, notificationsRequestFilter) && !notificationsError
+            ? { ...outside, items: outsideItems } : undefined}
+          ongoingNotifications={ongoingNotifications}
+          ongoingTruncated={notificationsState.ongoing?.truncated}
           notificationsCount={notificationsCount}
           notificationsHasMore={notificationsHasMore}
           notificationsFilter={notificationsFilter}
@@ -1718,7 +1926,17 @@ export function App({ authUser, authMode, editorAccess, suspendedActivities, onL
           onSelectNotification={selectNotification}
           onNotificationDetailsOpenChange={setNotificationDetailsOpen}
           onLoadMoreNotifications={loadMoreNotifications}
-          onNotificationsViewed={markNotificationsAsViewed}
+          onNotificationsViewed={markSelection}
+          canMarkNotificationsViewed={canMark && notificationFiltersEqual(notificationsRequestFilter, notificationsFilter) && !notificationsLoading && !notificationsError}
+          markingNotificationsViewed={pending}
+          notificationsViewedError={failed}
+          notificationsSelectionChanged={selectionChanged}
+          onClearNotification={clearNotification}
+          activeNotificationOutsidePeriod={activeNotificationOutsidePeriod}
+          newLiveAlerts={newLiveAlerts}
+          lastLivePeriod={lastLivePeriod.current}
+          canReadPipelines={canReadPipelines}
+          requestedMetrics={requestedMetrics}
           api={host.api}
           updateElement={updateElement}
           geographicView={geographicView}

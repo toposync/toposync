@@ -59,5 +59,5 @@ export function geographicTrail(reference: Georeference, trail: ReadonlyArray<{ 
     try { segments[segments.length - 1].push(localToGeographic(point, reference)); }
     catch { if (segments[segments.length - 1].length) segments.push([]); }
   }
-  return segments.filter(segment => segment.length > 1);
+  return segments.filter(segment => segment.length > 0);
 }

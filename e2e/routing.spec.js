@@ -27,7 +27,9 @@ test("deep-link refresh works on /settings/pipelines", async ({ page }) => {
   expect(badRequests).toEqual([]);
 });
 
-test("collapsed pipeline list stays out of keyboard navigation and Escape restores its toggle", async ({ page }) => {
+test("collapsed pipeline list stays out of keyboard navigation and Escape restores its toggle", async ({ page, browserName }) => {
+  // macOS WebKit uses Option+Tab to include checkboxes in keyboard navigation.
+  const nextControl = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: { pipelines: [{
     name: "focus_fixture", enabled: false, editor_mode: "json", processing_server_id: "local",
     graph: { nodes: [], edges: [] },
@@ -38,7 +40,7 @@ test("collapsed pipeline list stays out of keyboard navigation and Escape restor
   const createName = page.locator("#pipeline-create-name");
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeVisible();
   await toggle.focus();
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(nextControl);
   await expect(page.locator("#pipeline-enabled")).toBeFocused();
   await expect(createName).toBeHidden();
   await toggle.click();
@@ -47,7 +49,7 @@ test("collapsed pipeline list stays out of keyboard navigation and Escape restor
   await page.keyboard.press("Escape");
   await expect(toggle).toBeFocused();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(nextControl);
   await expect(page.locator("#pipeline-enabled")).toBeFocused();
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(createName).toBeVisible();

@@ -23,7 +23,7 @@ function harness() {
     statusPending: false, lastStatusRequest: 0, identifier: 'session',
     controller: new AbortController(), alive: { current: true },
     session: { current: 'session' }, sequence: { current: 0 },
-    lastFrame: { current: 0 }, pendingTarget: { current: null },
+    lastFrame: { current: 0 },
     performance: { now: () => now },
     setInterval: (fn, period) => { assert.equal(period, 250); callback = fn; },
     api: () => new Promise((resolve, reject) => calls.push({ at: now, resolve, reject })),

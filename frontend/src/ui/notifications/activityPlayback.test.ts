@@ -1,5 +1,5 @@
 declare const require: any;
-import { imageAt, publishPlayback, sameImageScope, sameImageSource } from "./activityPlayback";
+import { imageAt, publishPlayback, sameImageScope, sameImageSource, selectionSamples } from "./activityPlayback";
 import { createActivity2DOverlay, createActivity3DOverlay, imageTrails } from "./activityOverlay";
 import type { ActivityImage } from "../../util/activity";
 const test = require("node:test"), assert = require("node:assert/strict");
@@ -93,4 +93,64 @@ test("three-dimensional group anchors share a frame and release replaced texture
     publishPlayback(null);
     assert.equal(overlay.object.visible, false); assert.equal(disposed, 2);
   } finally { overlay.dispose?.(); globalThis.Image = original; }
+});
+
+test("selected observations stay visible without pictures and never join unrelated subjects or sources", () => {
+  const identifier = "a".repeat(64);
+  const notification = { id: "notice", type: "occurrences.activity", title: "Activity", payload: { occurrence_id: identifier } };
+  const planar = createActivity2DOverlay({ compositionId: "map" }, notification);
+  const spatial = createActivity3DOverlay({ THREE: require("three"), compositionId: "map" } as any, notification);
+  try {
+    const [first, ...companions] = selectionSamples([
+      image({ observed_at: 1 }), image({ observed_at: 1.2, participant_id: "second" }),
+      image({ observed_at: 1.5 }), image({ observed_at: 2, position: null }), image({ observed_at: 2.25 }),
+      image({ observed_at: 2.5, capture_generation: 2 }), image({ observed_at: 3, coordinate_reference: "other" }),
+      image({ observed_at: 4, available: false }), image({ observed_at: 5, expires_at: 1 }),
+    ]);
+    publishPlayback({ occurrence: identifier, ...first, companions });
+    assert.equal(planar.pin()?.image, undefined);
+    assert.deepEqual(planar.pin()?.trails?.map(trail => trail.length), [1, 1, 2, 1]);
+    assert.equal(spatial.object.visible, true);
+    assert.equal(spatial.object.children.some(child => child.type === "Sprite"), false);
+    assert.equal((spatial.object.children.find(child => child.type === "LineSegments2") as any).geometry.instanceCount, 1);
+    publishPlayback(null);
+    assert.equal(planar.pin(), null);
+    assert.equal(spatial.object.visible, false);
+  } finally { planar.dispose?.(); spatial.dispose?.(); publishPlayback(null); }
+});
+
+test("the selected 3D trajectory can use all authorized observations beyond the image page", () => {
+  const identifier = "a".repeat(64);
+  const overlay = createActivity3DOverlay({ THREE: require("three"), compositionId: "map" } as any,
+    { id: "notice", type: "occurrences.activity", title: "Activity", payload: { occurrence_id: identifier } });
+  try {
+    const observations = Array.from({ length: 2048 }, (_, index) => image({ observed_at: index / 2, position: [index, 1] }));
+    const lines = overlay.object.children.find(child => child.type === "LineSegments2") as any;
+    publishPlayback({ occurrence: identifier, ...selectionSamples(observations)[0] });
+    assert.equal(lines.geometry.instanceCount, 2047);
+    assert.ok(lines.material.linewidth >= 3);
+    assert.equal(overlay.bounds?.()?.maxX, 2047);
+    publishPlayback({ occurrence: identifier, ...selectionSamples(observations.slice(0, 1))[0] });
+    assert.equal(lines.geometry.instanceCount, 0);
+    assert.equal(overlay.object.visible, true);
+  } finally { overlay.dispose?.(); publishPlayback(null); }
+});
+
+test("an independent playhead participates in 3D framing without joining another floor's route", () => {
+  const occurrence = "a".repeat(64);
+  const notification = { id: "notice", type: "occurrences.activity", title: "Activity", payload: { occurrence_id: occurrence } };
+  const current = createActivity3DOverlay({ THREE: require("three"), compositionId: "map" } as any, notification);
+  const other = createActivity3DOverlay({ THREE: require("three"), compositionId: "other" } as any, notification);
+  try {
+    const companions = selectionSamples([
+      image({ coordinate_reference: "other", position: [8, 9] }),
+      image({ coordinate_reference: "other", position: [10, 11], observed_at: 1.5 }),
+    ]);
+    publishPlayback({ occurrence, image: image(), trail: [], companions });
+    assert.deepEqual(current.bounds?.(), { minX: 1, maxX: 1, minZ: 2, maxZ: 2 });
+    assert.deepEqual(other.bounds?.(), { minX: 8, maxX: 10, minZ: 9, maxZ: 11 });
+    publishPlayback(null);
+    assert.equal(current.bounds?.(), null);
+    assert.equal(other.bounds?.(), null);
+  } finally { current.dispose?.(); other.dispose?.(); publishPlayback(null); }
 });

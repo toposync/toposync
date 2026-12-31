@@ -23,10 +23,18 @@ test('navigation dispatches without browser alignment or video; physical safety 
     stateRef: { current: { can_control: true, blocked: false, moving: false } },
     connected: true, width: 64, height: 32, aligned: false,
     mask: { current: { data: new Uint8Array(64 * 32 * 4).fill(255) } },
-    pendingTarget: { current: null }, performance: { now: () => 100 },
+    armed: false, visibleRef: { current: true }, document: { visibilityState: "visible" },
+    performance: { now: () => 100 },
     setError: value => errors.push(value), setMarker() {}, dispatchIntent: value => sent.push(value),
   });
   vm.runInContext(code, context);
+  context.click({ x: 32, y: 16 });
+  assert.equal(sent.length, 0, 'navigation is local by default');
+  context.armed = true;
+  context.visibleRef.current = false;
+  context.click({ x: 32, y: 16 });
+  assert.equal(sent.length, 0, 'a hidden panel cannot move a camera');
+  context.visibleRef.current = true;
   context.click({ x: 32, y: 16 });
   assert.equal(sent.length, 1);
   context.connected = false;

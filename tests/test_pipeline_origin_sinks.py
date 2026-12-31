@@ -320,6 +320,7 @@ def test_store_images_layers_share_pipeline_budget_and_cleanup_telemetry(tmp_pat
                     "frame_ts": 456.789,
                     "camera_id": "camera-main",
                     "event_id": "event-camera-main-7",
+                    "world": {"x": 2, "z": 3, "composition_id": "floor"},
                     "tracking_id": "track-camera-main-7",
                 },
                 "artifacts": {
@@ -411,6 +412,8 @@ def test_store_images_layers_share_pipeline_budget_and_cleanup_telemetry(tmp_pat
             assert markers[0]["layer_label"] == "Recorte"
             assert int(markers[0]["size_bytes"]) > 0
             assert markers[0]["event_id"] == "event-camera-main-7"
+            assert markers[0]["camera_id"] == "camera-main"
+            assert markers[0]["world"] == {"x": 2, "z": 3, "composition_id": "floor"}
             assert markers[0]["tracking_id"] == "track-camera-main-7"
         finally:
             storage_manager.close()

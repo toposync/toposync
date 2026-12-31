@@ -1,6 +1,7 @@
 import type { CompositionElement, ElementType, Main2DMarker } from "@toposync/plugin-api";
 
 import type { StreamTextureSnapshot } from "./streamTexture";
+import type { ProjectionCandidate } from "./types";
 
 export type MarkerVideoStatus = {
   kind: "loading" | "error" | "pose_notice" | "pose_warning" | "unmatched";
@@ -10,6 +11,14 @@ export type MarkerVideoStatus = {
   background: string;
   border: string;
 };
+
+// A selected camera can be calibrated but have no video at the current pose.
+export function hasProjectableSource(candidates: readonly ProjectionCandidate[], statuses?: ReadonlyMap<string, MarkerVideoStatus>): boolean {
+  return candidates.some(({ element }) => {
+    const kind = statuses?.get(element.id)?.kind;
+    return kind !== "error" && kind !== "unmatched";
+  });
+}
 
 export function snapshotLabel(snapshot: StreamTextureSnapshot): string {
   if (snapshot.status === "playing") return `${snapshot.transport?.toUpperCase() ?? "VIDEO"} ao vivo`;

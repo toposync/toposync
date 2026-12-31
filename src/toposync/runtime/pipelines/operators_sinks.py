@@ -783,6 +783,9 @@ class StoreImagesRuntime(TransformOperatorRuntime):
                             event_id=event_id,
                             event_code=event_code,
                             tracking_id=tracking_id,
+                            camera_id=camera_id if camera_id != "no_camera" else None,
+                            world=_resolve_packet_world_point(packet),
+                            capture_evidence=packet.payload.get("capture_evidence"),
                         )
                     except Exception:
                         pass

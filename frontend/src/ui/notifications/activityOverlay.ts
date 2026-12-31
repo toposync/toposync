@@ -1,24 +1,25 @@
+import { createScreenTrail } from "./screenTrail";
 import type { Notification, Notification2DContext, Notification2DOverlay, Notification3DOverlay, Scene3DContext } from "@toposync/plugin-api";
-import { activityIdentifier, type ActivityImage } from "../../util/activity";
-import { imageAvailable, imageHoldDuration, playback, sameImageScope, subscribePlayback } from "./activityPlayback";
+import { activityIdentifier } from "../../util/activity";
+import { hasPosition, imageHoldDuration, playback, sameImageScope, subscribePlayback, type PlaybackPoint } from "./activityPlayback";
 
-export function spatialImage(image: ActivityImage, composition?: string): boolean {
-  return !!composition && image.coordinate_reference === composition && !!image.mapping_revision
-    && image.position?.length === 2 && image.position.every(Number.isFinite) && imageAvailable(image);
+export function spatialImage(image: PlaybackPoint, composition?: string): boolean {
+  return image.coordinate_reference === composition && hasPosition(image);
 }
 function selected(notification: Notification, composition?: string) {
   const value = playback();
-  if (!value || value.occurrence !== activityIdentifier(notification) || !spatialImage(value.image, composition)) return null;
+  if (!value || value.occurrence !== activityIdentifier(notification)) return null;
   const samples = [value, ...(value.companions || [])].filter(sample => spatialImage(sample.image, composition));
+  if (!samples.length) return null;
   return { samples, trails: samples.flatMap(sample => imageTrails(sample.trail, sample.image)) };
 }
-export function imageTrails(images: ActivityImage[], reference?: ActivityImage): Array<Array<{ x: number; z: number }>> {
+export function imageTrails(images: PlaybackPoint[], reference?: PlaybackPoint): Array<Array<{ x: number; z: number }>> {
   const trails: Array<Array<{ x: number; z: number }>> = [];
-  let previous: ActivityImage | null = null;
+  let previous: PlaybackPoint | null = null;
   for (const image of images) {
-    if (image.position?.length !== 2 || !image.position.every(Number.isFinite) || !imageAvailable(image)
-      || (reference && !sameImageScope(reference, image))) { previous = null; continue; }
-    if (!previous || image.gap || image.selection_gap || !sameImageScope(previous, image) || image.observed_at - previous.observed_at > imageHoldDuration(image)) trails.push([]);
+    if (!hasPosition(image) || !image.position || (reference && !sameImageScope(reference, image))) { previous = null; continue; }
+    if (!previous || image.gap || image.selection_gap || !sameImageScope(previous, image)
+      || image.observed_at < previous.observed_at || image.observed_at - previous.observed_at > imageHoldDuration(image)) trails.push([]);
     trails[trails.length - 1].push({ x: image.position[0], z: image.position[1] });
     previous = image;
   }
@@ -29,9 +30,13 @@ export function createActivity2DOverlay(ctx: Notification2DContext, notification
   return { dispose, pin: () => {
     const value = selected(notification, ctx.compositionId);
     if (!value) return null;
-    const pins = value.samples.map(sample => ({ x: sample.image.position![0], z: sample.image.position![1],
-      image: { url: sample.url, anchor: sample.image.anchor || [0.5, 1] as [number, number] } }));
-    return { ...pins[0], trails: value.trails, companions: pins.slice(1) };
+    const [first, ...others] = value.samples;
+    const pin = ({ image }: typeof first) => ({ x: image.position![0], z: image.position![1] });
+    const photo = ({ image, url }: typeof first) => url ? { url, anchor: image.anchor || [0.5, 1] as [number, number] } : undefined;
+    return { ...pin(first), image: photo(first), trails: value.trails, companions: others.flatMap(sample => {
+      const image = photo(sample);
+      return image ? [{ ...pin(sample), image }] : [];
+    }) };
   } };
 }
 export function createActivity3DOverlay(ctx: Scene3DContext, notification: Notification): Notification3DOverlay {
@@ -40,13 +45,8 @@ export function createActivity3DOverlay(ctx: Scene3DContext, notification: Notif
   const sprites: import("three").Sprite[] = [];
   const clear = () => { for (const sprite of sprites) { sprite.material.map?.dispose(); sprite.material.dispose(); group.remove(sprite); } sprites.length = 0; };
   group.visible = false;
-  const geometry = new THREE.BufferGeometry();
-  const positions = new THREE.Float32BufferAttribute(new Float32Array(120 * 6), 3);
-  geometry.setAttribute("position", positions); geometry.setDrawRange(0, 0);
-  const lineMaterial = new THREE.LineBasicMaterial({ color: 0xf59e0b });
-  const line = new THREE.LineSegments(geometry, lineMaterial);
-  line.frustumCulled = false;
-  group.add(line);
+  const trail = createScreenTrail(THREE, 0xf59e0b);
+  group.add(trail.line, trail.markers);
   let generation = 0;
   const update = () => {
     const revision = ++generation;
@@ -54,13 +54,15 @@ export function createActivity3DOverlay(ctx: Scene3DContext, notification: Notif
     const value = selected(notification, ctx.compositionId);
     clear();
     if (value) {
-      const points = value.trails.flatMap(segment => segment.slice(1).flatMap((point, index) => [
-        segment[index].x, 0.01, segment[index].z, point.x, 0.01, point.z]));
-      positions.array.set(points); positions.needsUpdate = true;
-      geometry.setDrawRange(0, points.length / 3);
+      trail.update(value.trails);
+      group.visible = true;
       for (const sample of value.samples) {
+        if (!sample.url) continue;
         const material = new THREE.SpriteMaterial({ transparent: true, depthWrite: false });
-        const sprite = new THREE.Sprite(material); group.add(sprite); sprites.push(sprite); sprite.visible = false;
+        const sprite = new THREE.Sprite(material);
+        // A floor route may pass behind another participant's face.
+        sprite.renderOrder = trail.markers.renderOrder + 1;
+        group.add(sprite); sprites.push(sprite); sprite.visible = false;
         const image = new Image();
         image.onload = () => {
           if (revision !== generation) return;
@@ -82,8 +84,8 @@ export function createActivity3DOverlay(ctx: Scene3DContext, notification: Notif
     const value = selected(notification, ctx.compositionId);
     if (!value) return null;
     const points = value.trails.flat();
-    if (!points.length) return null;
+    for (const { image } of value.samples) points.push({ x: image.position![0], z: image.position![1] });
     return { minX: Math.min(...points.map(point => point.x)), maxX: Math.max(...points.map(point => point.x)),
       minZ: Math.min(...points.map(point => point.z)), maxZ: Math.max(...points.map(point => point.z)) };
-  }, dispose: () => { generation++; unsubscribe(); clear(); geometry.dispose(); lineMaterial.dispose(); } };
+  }, dispose: () => { generation++; unsubscribe(); clear(); trail.dispose(); } };
 }

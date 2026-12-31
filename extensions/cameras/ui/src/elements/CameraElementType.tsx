@@ -235,6 +235,7 @@ export function createCameraElementType(host: ToposyncHost): ElementType {
     description: { key: "ext.cameras.element.desc" },
     placeable: false,
     defaultProps: { camera_id: "", camera_name: "", view_mode: "ceiling" },
+    getCaptureCameraId: element => readString(readRecord(element.props).camera_id).trim() || undefined,
     getMain2DBounds: cameraBounds,
     getMain2DMarker: ({ element }) => {
       const props = readRecord(element.props);

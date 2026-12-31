@@ -1,0 +1,259 @@
+.activityMetrics {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px clamp(12px, 2vw, 24px) max(24px, env(safe-area-inset-bottom));
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.metricsHeading,
+.metricsTools,
+.metricsVolume,
+.metricsSelection,
+.metricsGalleryBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.metricsHeading { margin-bottom: 12px; flex-wrap: nowrap; }
+.metricsHeading h2 { font-size: 20px; margin: 0; }
+.metricsHeading .metricsFilter { max-width: 62%; min-width: 0; min-height: 44px; }
+.metricsFilter span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.metricsFilter .fa-chevron-down { font-size: 10px; }
+.metricsFilterPanel { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.metricsFilterPanel input[type="search"] {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--borderStrong);
+  border-radius: 10px;
+  font-size: 16px;
+}
+.metricsFilterPanel label { display: flex; gap: 10px; align-items: center; min-height: 44px; cursor: pointer; }
+.metricsFilterPanel label span { overflow-wrap: anywhere; min-width: 0; }
+.metricsFilterPanel label small { display: block; color: var(--muted); }
+.metricsFilterPanel input[type="checkbox"] { width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--accent); }
+.metricsFilterList { flex: 1; overflow: auto; overscroll-behavior: contain; min-height: 0; }
+.metricsFilterList label { padding: 6px 0; border-top: 1px solid var(--border); }
+.metricsFilterPanel > button { min-height: 44px; flex-shrink: 0; }
+
+.metricsTimeline {
+  container: timeline / inline-size;
+  min-width: 0;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.metricsCard { padding: 12px; min-width: 0; }
+.activityMetrics .metricsCard {
+  background: var(--panelSolid);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.metricsTools { gap: 4px; margin-bottom: 8px; }
+.metricsTools .pipelinesTelemetryLegend { flex: 1 1 auto; margin: 0; gap: 4px; min-width: 0; }
+.metricsTools .pipelinesTelemetryLegendItem.isToggleable {
+  min-width: 0;
+  padding: 4px;
+  min-height: 40px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  gap: 6px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+.metricsTools .pipelinesTelemetryLegendItem b { color: var(--text); white-space: nowrap; }
+.metricsTools .pipelinesTelemetryLegendSwatch { width: 10px; height: 10px; }
+.metricsButtons { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.metricsButtons .iconButton {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  box-shadow: none;
+  padding: 0;
+  cursor: pointer;
+}
+.metricsButtons .iconButton:disabled { opacity: 0.42; cursor: default; }
+.metricsButtons .iconButton:hover:not(:disabled) { border-color: var(--borderStrong); }
+.metricsButtons .iconButton[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.metricsButtons .iconButton:focus-visible,
+.metricsPlot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.metricsAxis { position: relative; margin: 0 28px 0 40px; min-width: 0; }
+.metricsPlot {
+  position: relative;
+  touch-action: pan-y;
+  cursor: crosshair;
+  user-select: none;
+}
+.metricsPlot.isPan { cursor: grab; }
+.metricsPlot.isPan:active { cursor: grabbing; }
+.metricsPlot .pipelinesTelemetryTimeline { display: block; width: 100%; height: auto; overflow: hidden; }
+.metricsPlot .pipelinesTelemetryAxis { stroke: var(--border); }
+.metricsPlot .pipelinesTelemetryHoverTooltip {
+  top: 8px;
+  min-width: 0;
+  max-width: min(100%, 320px);
+  line-height: 1.3;
+  padding: 8px;
+}
+.metricsValueLabel, .metricsTimeLabel {
+  position: absolute;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  pointer-events: none;
+}
+.metricsValueLabel { right: calc(100% + 5px); transform: translateY(-50%); }
+.metricsTimeLabel { top: calc(100% + 4px); transform: translateX(-50%); }
+.metricsTimeLabel span { display: block; margin-top: 2px; }
+.metricsCrosshair, .metricsHighlight {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  pointer-events: none;
+}
+.metricsCrosshair { border-inline-start: 1px solid var(--text); }
+.metricsHighlight {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-inline: 1px dashed color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.metricsRail { position: relative; }
+.metricsDot {
+  position: absolute;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 50%;
+  padding: 0;
+  line-height: 1;
+  font-weight: 650;
+  letter-spacing: -0.2px;
+}
+.metricsDot span {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--borderStrong) 50%, var(--accent));
+}
+.metricsDot.isActive span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.metricsDot.isActive:focus-visible span { outline: none; }
+.metricsDot:focus-visible, .metricsDot:not(.isActive):hover { outline: 2px solid var(--accent); outline-offset: -1px; }
+.metricsVolume, .metricsSelection {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 8px 0 0;
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+}
+.metricsScale { display: flex; align-items: center; gap: 6px; }
+.metricsScale i { width: 92px; height: 9px; border-radius: 6px; border: 1px solid var(--border); }
+.metricsExplanation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.metricsEdge, .metricsEdgeLabel::before {
+  background: repeating-linear-gradient(120deg, var(--muted) 0 2px, transparent 2px 4px);
+  height: 5px;
+}
+.metricsEdge {
+  position: absolute;
+  bottom: 1px;
+  min-width: 3px;
+  pointer-events: none;
+}
+.metricsEdgeLabel::before {
+  content: "";
+  display: inline-block;
+  width: 12px;
+  margin-inline-end: 5px;
+  vertical-align: middle;
+}
+.metricsGalleryEmpty {
+  padding: 24px 12px;
+  text-align: center;
+  min-height: clamp(300px, 48dvh, 660px);
+  color: var(--muted);
+}
+.metricsPartial { margin-top: 6px; color: var(--color-warning, var(--text)); font-size: 12px; }
+.metricsGallery { min-width: 0; }
+.metricsGalleryBar { margin: 12px 0 8px; }
+.metricsTimes, .metricsPosition, .metricsPinned { font-size: 12px; color: var(--muted); }
+.metricsPinned { color: var(--accent); }
+.metricsTimes { margin-top: 4px; }
+.metricsPosition { min-width: 48px; text-align: center; }
+.metricsGalleryContent { height: clamp(300px, 48dvh, 660px); min-height: 0; }
+@media (max-height: 440px) {
+  .activityMetrics .metricsGalleryContent { height: clamp(140px, 100dvh - 136px, 300px); }
+}
+.metricsHelp { margin-top: 12px; }
+.metricsEmpty { flex: 1; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.metricsEmpty button { min-height: 44px; margin-top: 8px; }
+.metricsTools .metricsEmpty + .pipelinesTelemetryLegend { display: none; }
+
+@media (pointer: coarse) {
+  .metricsButtons .iconButton { width: 44px; height: 44px; }
+}
+@container timeline (max-width: 660px) {
+  .metricsCard { padding: 6px 8px 9px; }
+  .metricsTools .metricsButtons:not(.isEmpty) { width: 100%; justify-content: space-between; gap: 2px; }
+  .metricsTools .pipelinesTelemetryLegend { width: 100%; justify-content: space-between; }
+  .metricsTools .pipelinesTelemetryLegendItem.isToggleable { font-size: 12px; min-height: 42px; }
+  .metricsAxis { margin-inline: 31px 24px; }
+  .metricsScale i { width: 58px; }
+  .metricsGalleryBar strong { font-size: 14px; }
+  .metricsPosition { display: none; }
+  .metricsTimes { font-size: 11px; }
+}
+@container timeline (max-width: 350px) {
+  .metricsTools .pipelinesTelemetryLegendItem.isToggleable {
+    flex: 1;
+    min-height: 44px;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 2px 4px;
+    font-size: 11px;
+  }
+  .metricsTools .pipelinesTelemetryLegendItem b { grid-column: 2; }
+  .metricsTools .metricsButtons:not(.isEmpty) .iconButton { width: 13.5%; }
+  .metricsButtons .iconButton { width: 40px; }
+  .metricsScale i { width: 32px; }
+  .metricsVolume, .metricsExplanation { font-size: 11px; }
+  .metricsAxis { margin-inline: 30px 22px; }
+}
+
+@media (max-width: 440px) {
+  .activityMetrics { padding-top: 4px; }
+  .metricsHeading { margin-bottom: 4px; }
+  .metricsHeading h2 { font-size: 17px; }
+}

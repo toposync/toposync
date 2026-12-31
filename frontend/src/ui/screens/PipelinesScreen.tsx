@@ -3,7 +3,7 @@ import { PipelineActivityHistory } from "../notifications/PipelineActivityHistor
 import type { NotificationDetailPanel, PipelineOperatorPanel, PipelineReviewPanel, SettingsPanel } from "@toposync/plugin-api";
 
 import { i18n, resolveLocalizedString } from "../../util/i18n";
-import { navigate, replace, snapshotPathname, usePathname, useSearch } from "../router";
+import { getPreviousPathname, navigate, replace, usePathname, useSearch } from "../router";
 import type {
   CamerasIndexResponse,
   Pipeline,
@@ -37,13 +37,14 @@ import {
 import { extractProcessingRuntimeNodeIssues, filterProcessingRuntimeIssuesForPipeline } from "../processingRuntimeHealth";
 import { PipelineStorageCard } from "./pipelines/InteractivePipelineEditor";
 import { PipelineInspectionPanel } from "../streams/PipelineInspectionPanel";
+import { PipelineCatalog, type PipelineRow } from "./pipelines/PipelineCatalog";
 import { PipelineDuplicateModal } from "./pipelines/PipelineDuplicateModal";
 import { PipelineTelemetryFieldModal } from "./pipelines/PipelineTelemetryFieldModal";
 import { PipelineTelemetryOverviewCard } from "./pipelines/PipelineTelemetryOverviewCard";
 import { projectRuntimeGraphInfoForPipeline } from "./pipelines/topology/runtimeGraphProjection";
 import { TopologyView } from "./pipelines/topology/TopologyView";
 import { updateTopologyGraphNodeConfig } from "./pipelines/topology/topologyGraph";
-import type { EditorMode, InteractiveStep, SelectOption, TelemetryFieldInspectorRequest } from "./pipelines/types";
+import type { EditorMode, InteractiveStep, TelemetryFieldInspectorRequest } from "./pipelines/types";
 import {
   buildGraphFromInteractiveSteps,
   buildInteractiveStepsFromGraph,
@@ -60,6 +61,7 @@ import {
 
 type Props = {
   onClose: () => void;
+  onOpenMetrics?: (pipelineName?: string) => void;
   onOpenProcessingServers?: (serverId?: string) => void;
   operatorPanels?: Record<string, PipelineOperatorPanel>;
   reviewPanels?: PipelineReviewPanel[];
@@ -222,7 +224,7 @@ function sortPipelinesForDisplay(items: Pipeline[]): Pipeline[] {
   });
 }
 
-export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPanels = {}, reviewPanels = [], notificationDetailPanels = [], assistants = [] }: Props): React.ReactElement {
+export function PipelinesScreen({ onClose, onOpenMetrics, onOpenProcessingServers, operatorPanels = {}, reviewPanels = [], notificationDetailPanels = [], assistants = [] }: Props): React.ReactElement {
   const { t, locale } = i18n.useI18n();
   const pathname = usePathname();
   const routePipelineName = pipelineNameFromPipelinesPath(pathname);
@@ -238,8 +240,9 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
     if (sourceId) settings.set("source_id", sourceId);
     replace(`/settings?${settings}`);
   }
-  const isAggregateHome = routePipelineName == null;
+  const isCatalog = routePipelineName == null;
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [servers, setServers] = useState<ProcessingServer[]>([]);
@@ -260,15 +263,16 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   const [showGeneratedPipelines, setShowGeneratedPipelines] = useState(false);
   const [duplicateOpen, setDuplicateOpen] = useState(false);
   const [operators, setOperators] = useState<PipelineOperatorDefinition[]>([]);
-  const [selectedName, setSelectedName] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    return pipelineNameFromPipelinesPath(snapshotPathname()) ?? null;
-  });
+  const openPipeline = useCallback((name: string) => {
+    const path = buildPipelinesPath(name);
+    if (isCatalog) navigate(path);
+    else replace(path);
+  }, [isCatalog]);
   const [camerasIndex, setCamerasIndex] = useState<CamerasIndexResponse>({ cameras: [] });
 
   const [createName, setCreateName] = useState("");
   const [cameraDraft, setCameraDraft] = useState<{ name: string; composition?: string }>();
-  const requestedCamera = isAggregateHome && query.get("recipe") === "observe_human_motion"
+  const requestedCamera = isCatalog && query.get("recipe") === "observe_human_motion"
     ? camerasIndex.cameras.find(camera => camera.id === query.get("camera_id") &&
       camera.sources?.some(item => item.enabled !== false && (!item.kind || item.kind === "video"))) : undefined;
 
@@ -308,26 +312,27 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   }, [operators]);
 
   const selected = useMemo(() => {
-    if (!selectedName) return null;
-    return pipelines.find((pipeline) => pipeline.name === selectedName) ?? null;
-  }, [pipelines, selectedName]);
+    if (!routePipelineName) return null;
+    return pipelines.find((pipeline) => pipeline.name === routePipelineName) ?? null;
+  }, [pipelines, routePipelineName]);
   const explicitPipelines = useMemo(() => pipelines.filter((pipeline) => !isImplicitPipeline(pipeline)).sort(comparePipelinesByName), [pipelines]);
   const implicitPipelines = useMemo(() => pipelines.filter(item => isImplicitPipeline(item) && !isAutomaticPipeline(item)).sort(comparePipelinesByName), [pipelines]);
   const selectedIsImplicitPipeline = useMemo(
-    () => Boolean(selectedName && implicitPipelines.some((pipeline) => pipeline.name === selectedName)),
-    [implicitPipelines, selectedName],
+    () => Boolean(routePipelineName && implicitPipelines.some((pipeline) => pipeline.name === routePipelineName)),
+    [implicitPipelines, routePipelineName],
   );
-  const aggregatePipelineOptions = useMemo<SelectOption[]>(
-    () =>
-      explicitPipelines
-        .map((pipeline) => {
-          const name = String(pipeline.name || "").trim();
-          if (!name) return null;
-          return { value: name, label: pipeline.display_name || name };
-        })
-        .filter(Boolean) as SelectOption[],
-    [explicitPipelines],
-  );
+  const catalogRows = useMemo<PipelineRow[]>(() => {
+    if (!isCatalog) return [];
+    const cameraNames = new Map(camerasIndex.cameras.map(camera => [camera.id, camera.name || camera.id]));
+    return [...explicitPipelines, ...implicitPipelines].map(pipeline => ({
+      name: pipeline.name,
+      label: pipeline.display_name || pipeline.name,
+      enabled: pipeline.enabled !== false,
+      system: isImplicitPipeline(pipeline),
+      cameras: [...new Set(cameraSourceRefsFromPipelineGraph(pipeline.graph).map(ref => cameraNames.get(ref.cameraId) || ref.cameraId))],
+      server: processingServerLabel(pipeline.processing_server_id || "local", servers),
+    }));
+  }, [camerasIndex, explicitPipelines, implicitPipelines, isCatalog, servers]);
 
   const interactiveGraph = useMemo(
     () => buildGraphFromInteractiveSteps(interactiveSteps, operatorsById, draft?.graph),
@@ -336,7 +341,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
 
   const reload = useCallback(async (options?: { signal?: AbortSignal }) => {
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     try {
       const [pipelineList, serverList, operatorList, cameras] = await Promise.all([
         listPipelines({ signal: options?.signal }),
@@ -352,17 +357,9 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
       setServers(serverList);
       setOperators(operatorList);
       setCamerasIndex(cameras);
-      setSelectedName((prev) => {
-        if (pipelineList.length === 0) return null;
-        const fromPath = pipelineNameFromPipelinesPath(snapshotPathname());
-        if (!fromPath) return null;
-        if (pipelineList.some((pipeline) => pipeline.name === fromPath)) return fromPath;
-        if (prev && pipelineList.some((pipeline) => pipeline.name === prev)) return prev;
-        return null;
-      });
     } catch (err: any) {
       if (options?.signal?.aborted || isAbortError(err)) return;
-      setError(String(err?.message ?? err));
+      setLoadError(String(err?.message ?? err));
     } finally {
       if (options?.signal?.aborted) return;
       setLoading(false);
@@ -376,18 +373,6 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
       controller.abort();
     };
   }, [reload]);
-
-  useEffect(() => {
-    const fromPath = pipelineNameFromPipelinesPath(pathname);
-    setSelectedName((prev) => (prev === fromPath ? prev : fromPath));
-  }, [pathname]);
-
-  useEffect(() => {
-    if (!selectedName) return;
-    const fromPath = pipelineNameFromPipelinesPath(pathname);
-    if (fromPath === selectedName) return;
-    replace(buildPipelinesPath(selectedName));
-  }, [pathname, selectedName]);
 
   useEffect(() => {
     if (selectedIsImplicitPipeline) setShowGeneratedPipelines(true);
@@ -410,7 +395,11 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
 
   useEffect(() => {
     setSidebarOpen(!compactLayout);
-  }, [compactLayout]);
+  }, [compactLayout, isCatalog]);
+
+  useEffect(() => {
+    setError(null);
+  }, [routePipelineName]);
 
   useEffect(() => {
     if (!compactLayout || !sidebarOpen) return;
@@ -906,7 +895,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
   );
 
   const handleCreate = async (camera?: CamerasIndexResponse["cameras"][number]) => {
-    if (saving) return;
+    if (saving || loading || loadError) return;
     const name = camera ? t("core.ui.pipelines.recipe_name.vision.observe_human_motion") + " · " + (camera.name || camera.id) : createName.trim();
     if (!name) return;
     setError(null);
@@ -927,7 +916,7 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
       const created = await createPipeline({ ...pipeline, display_name: name });
       setCameraDraft(camera ? { name: created.name, composition: query.get("composition_id") || undefined } : undefined);
       setPipelines((prev) => sortPipelinesForDisplay([...prev, created]));
-      setSelectedName(created.name);
+      openPipeline(created.name);
       if (compactLayout) closeSidebar();
       setCreateName("");
     } catch (err: any) {
@@ -1038,14 +1027,14 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
       if (isImplicitPipeline(draft)) return;
       const created = await duplicatePipeline(draft.name, newPipelineIdentifier(), newName);
       setPipelines((prev) => sortPipelinesForDisplay([...prev, created]));
-      setSelectedName(created.name);
+      openPipeline(created.name);
       if (compactLayout) closeSidebar();
     },
-    [draft, compactLayout, closeSidebar],
+    [draft, compactLayout, closeSidebar, openPipeline],
   );
 
   const handleDelete = async () => {
-    if (!draft) return;
+    if (!draft || saving) return;
     if (isDraftReadOnly) {
       setError(t("core.ui.pipelines.read_only.error", {}, "System flows are read-only here."));
       return;
@@ -1053,13 +1042,40 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
     if (!confirm(t("core.ui.pipelines.confirm_delete", { name: draft.display_name || draft.name }))) return;
     setError(null);
     try {
+      setSaving(true);
       await deletePipeline(draft.name);
       setPipelines((prev) => prev.filter((pipeline) => pipeline.name !== draft.name));
-      setSelectedName(null);
+      if (getPreviousPathname() === PIPELINES_BASE_PATH) window.history.back();
+      else replace(PIPELINES_BASE_PATH);
     } catch (err: any) {
       setError(String(err?.message ?? err));
+    } finally {
+      setSaving(false);
     }
   };
+
+  const createControl = (
+    <form className="pipelinesCreate" onSubmit={event => {
+      event.preventDefault();
+      void handleCreate();
+    }}>
+      <input
+        className="pipelinesInput"
+        id="pipeline-create-name"
+        data-flow-action="create"
+        name="pipeline_create_name"
+        aria-label={t("core.ui.pipelines.create.placeholder_name")}
+        placeholder={t("core.ui.pipelines.create.placeholder_name")}
+        value={createName}
+        maxLength={160}
+        onChange={event => setCreateName(event.target.value)}
+      />
+      <button className="pillButton pillButtonPrimary" type="submit" disabled={!createName.trim() || loading || Boolean(loadError) || saving}>
+        <i className="fa-solid fa-plus" aria-hidden="true" />
+        {t("core.ui.pipelines.create.button")}
+      </button>
+    </form>
+  );
 
   const renderPipelineListItem = (pipeline: Pipeline): React.ReactElement => {
     const implicit = isImplicitPipeline(pipeline);
@@ -1074,13 +1090,13 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
         type="button"
         className={[
           "pipelinesListItem",
-          selectedName === pipeline.name ? "isActive" : "",
+          routePipelineName === pipeline.name ? "isActive" : "",
           implicit ? "isReadOnly" : "",
         ]
           .filter(Boolean)
           .join(" ")}
         onClick={() => {
-          setSelectedName(pipeline.name);
+          openPipeline(pipeline.name);
           if (compactLayout) closeSidebar();
         }}
       >
@@ -1098,12 +1114,19 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
         </button>
         <div className="pipelinesTitle">{t("core.ui.pipelines.title")}</div>
         <div className="pipelinesTopbarRight">
-          {isAggregateHome ? (
-            <div className="pipelinesFlag">{t("core.ui.pipelines.telemetry.aggregate.scope", {}, "All pipelines")}</div>
+          {isCatalog ? (
+            onOpenProcessingServers && (
+              <button className="pillButton pipelineCatalogServers" type="button" onClick={() => onOpenProcessingServers()}
+                title={t("core.ui.pipelines.sidebar.processing_servers.manage")}
+                aria-label={t("core.ui.pipelines.sidebar.processing_servers.manage")}>
+                <i className="fa-solid fa-server" aria-hidden="true" />
+                <span>{t("core.ui.pipelines.sidebar.processing_servers.manage")}</span>
+              </button>
+            )
           ) : draft && !reviewingFlow ? (
             <div className="pipelinesFlag">{draft.display_name || draft.name}</div>
           ) : null}
-          {compactLayout && !reviewingFlow ? (
+          {compactLayout && !isCatalog && !reviewingFlow ? (
             <button
               ref={sidebarToggleRef}
               className={["iconButton", sidebarOpen ? "isActive" : ""].filter(Boolean).join(" ")}
@@ -1123,14 +1146,14 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
       <div
         className={[
           "pipelinesBody",
-          reviewingFlow ? "pipelinesBodyAggregate" : "",
+          isCatalog || reviewingFlow ? "pipelinesBodyAggregate" : "",
           compactLayout ? "isCompact" : "",
-          compactLayout && sidebarOpen ? "isSidebarOpen" : "",
+          compactLayout && sidebarOpen && !isCatalog ? "isSidebarOpen" : "",
         ]
           .filter(Boolean)
           .join(" ")}
       >
-        {compactLayout && sidebarOpen ? (
+        {compactLayout && sidebarOpen && !isCatalog ? (
           <button
             className="pipelinesSidebarBackdrop"
             type="button"
@@ -1139,26 +1162,12 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
             onClick={closeSidebar}
           />
         ) : null}
-        <div className="pipelinesSidebar" id="pipeline-list" style={reviewingFlow ? { display: "none" } : undefined}>
+        {!isCatalog && !reviewingFlow && <div className="pipelinesSidebar" id="pipeline-list">
           <div className="pipelinesSidebarHeader">
             <div className="pipelinesSidebarTitle">{t("core.ui.pipelines.title")}</div>
           </div>
 
-          <div className="pipelinesCreate">
-            <input
-              className="pipelinesInput"
-              id="pipeline-create-name"
-              name="pipeline_create_name"
-              placeholder={t("core.ui.pipelines.create.placeholder_name")}
-              value={createName}
-              maxLength={160}
-              onChange={(event) => setCreateName(event.target.value)}
-            />
-            <button className="pillButton" type="button" onClick={() => void handleCreate()}>
-              <i className="fa-solid fa-plus" aria-hidden="true" />
-              {t("core.ui.pipelines.create.button")}
-            </button>
-          </div>
+          {createControl}
 
           <div className="pipelinesList">
             {explicitPipelines.map(renderPipelineListItem)}
@@ -1200,24 +1209,27 @@ export function PipelinesScreen({ onClose, onOpenProcessingServers, operatorPane
               </button>
             ) : null}
           </div>
-        </div>
+        </div>}
 
-        <div className={["pipelinesEditor", isAggregateHome ? "pipelinesEditorAggregate" : ""].filter(Boolean).join(" ")}>
-          {isAggregateHome ? (
+        <div key={isCatalog ? "catalog" : "editor"} className={["pipelinesEditor", isCatalog ? "pipelinesEditorAggregate isCatalog" : ""].filter(Boolean).join(" ")}>
+          {loading ? (
+            <div className="pipelinesHint" role="status">{t("core.ui.loading")}</div>
+          ) : loadError ? (
+            <div className="card cardDanger" role="alert">
+              <div className="cardBody">{loadError}</div>
+              <button type="button" className="pillButton" onClick={() => void reload()}>{t("core.actions.retry")}</button>
+            </div>
+          ) : isCatalog ? (
             <>
-              {error ? (
-                <div className="card cardDanger">
+              {error && (
+                <div className="card cardDanger" role="alert">
                   <div className="cardBody">{error}</div>
                 </div>
-              ) : null}
-              {requestedCamera && <button type="button" className="pillButton" disabled={saving || loading}
+              )}
+              {requestedCamera && <button type="button" className="pillButton" disabled={saving}
                 onClick={() => void handleCreate(requestedCamera)}>{t("core.ui.pipelines.human_motion.create_camera_flow", { camera: requestedCamera.name || requestedCamera.id })}</button>}
-              <PipelineTelemetryOverviewCard operators={operators} aggregate pipelineName={null} steps={[]} availablePipelines={aggregatePipelineOptions} />
+              <PipelineCatalog rows={catalogRows} create={createControl} onOpen={openPipeline} onOpenMetrics={onOpenMetrics} />
             </>
-          ) : loading ? (
-            <div className="card">
-              <div className="cardBody">{t("core.ui.loading")}</div>
-            </div>
           ) : error && !draft ? (
             <div className="card cardDanger">
               <div className="cardBody">{error}</div>

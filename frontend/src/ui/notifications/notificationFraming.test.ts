@@ -36,3 +36,9 @@ test("fit contains all independent trails and pin, including points outside the 
   assert.equal(fitNotificationPoints(0, 0, points.map(point => ({x:point.x,y:point.z}))), null);
   assert.equal(fitNotificationPoints(800, 600, [{x:NaN,y:0}]), null);
 });
+
+test("a short area above the mobile controls keeps a visible route", () => {
+  const fit = fitNotificationPoints(320, 130, [{x: 0, y: 0}, {x: 420, y: 160}])!;
+  assert.ok(420 * fit.scale >= 120);
+  assert.ok(fit.y > 0 && fit.y + 160 * fit.scale < 130);
+});

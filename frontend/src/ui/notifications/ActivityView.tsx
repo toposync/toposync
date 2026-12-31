@@ -1,11 +1,37 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import type { Notification, NotificationDetailPanel } from "@toposync/plugin-api";
 import { i18n } from "../../util/i18n";
 import { isAbortError } from "../../util/api";
 import { activityError, activityIdentifier, activityUrl, changeActivity, getActivity, participantEvidence, type ActivityDetail } from "../../util/activity";
+import { Icon } from "../Icon";
 import { ActivityEvidenceMap } from "./ActivityEvidenceMap";
 import { ActivitySequence } from "./ActivitySequence";
 import { activityDate, activityMeasure, activityNumber, activityOriginLabels, activitySourceLabel, activityState, type RecordedSource } from "./activityLabels";
+
+// Keep the authorized reader and the playhead with the selection. Only the
+// visible dock may fetch photos, mount extension panels or receive focus.
+const DetailsOpen = createContext(true);
+
+export function ActivitySelection({ open, onClose, title, outsidePeriod, children, extensions }: {
+  open: boolean; onClose: () => void; title: React.ReactNode; outsidePeriod: React.ReactNode;
+  children: React.ReactNode; extensions: React.ReactNode;
+}) {
+  const { t } = i18n.useI18n();
+  return <DetailsOpen.Provider value={open}>
+    <aside hidden={!open} className={open ? "activityPlaybackDock" : undefined}
+      aria-label={t("core.ui.notifications.details.title", {}, "Notification details")}
+      onKeyDown={event => { if (event.key === "Escape") onClose(); }}>
+      {open && <div className="modalHeader"><strong>{title}</strong>
+        <button className="iconButton" type="button" autoFocus onClick={onClose} aria-label={t("core.modal.aria.close")}><Icon name="xmark" /></button>
+      </div>}
+      <div className="modalBody">
+        {open && outsidePeriod}
+        {children}
+        {open && extensions}
+      </div>
+    </aside>
+  </DetailsOpen.Provider>;
+}
 
 type View = { key: string; data: ActivityDetail | null; error: string | null };
 const pageSize = 30;
@@ -31,11 +57,15 @@ type ActivityViewProps =
 
 export function ActivityView({ notification, occurrenceId, panels, expectPhoto, sources }: ActivityViewProps) {
   const { t, locale } = i18n.useI18n();
+  const detailsOpen = useContext(DetailsOpen);
   const identifier = notification ? activityIdentifier(notification) : occurrenceId;
   const revision = (notification?.payload as { occurrence_revision?: number } | undefined)?.occurrence_revision;
   const [refresh, setRefresh] = useState(0);
   const key = `${identifier}:${notification?.updatedAt}:${revision}:${refresh}`;
   const [view, setView] = useState<View>({ key, data: null, error: null });
+  const onAccessLost = useCallback((failure: ReturnType<typeof activityError>) => {
+    setView(previous => ({ ...previous, data: null, error: failure }));
+  }, []);
   const [selected, setSelected] = useState("");
   const [mapSample, setMapSample] = useState<string | null>(null);
   const [page, setPage] = useState(0);
@@ -50,6 +80,7 @@ export function ActivityView({ notification, occurrenceId, panels, expectPhoto, 
   const previousVisit = view.key !== key && sameVisit(view, identifier);
   const data = view.key === key || previousVisit ? view.data : null;
   const error = view.key === key || previousVisit ? view.error : null;
+  useEffect(() => { if (!detailsOpen) setConfirmation(null); }, [detailsOpen]);
   const reload = () => setRefresh(value => value + 1);
 
   useEffect(() => {
@@ -94,11 +125,13 @@ export function ActivityView({ notification, occurrenceId, panels, expectPhoto, 
       });
     } else if (!identifier) setView({ key, data: null, error: "unavailable" });
     window.addEventListener("focus", invalidate);
+    window.addEventListener("toposync:activity-changed", invalidate);
     window.addEventListener("toposync:identity-gallery-changed", invalidate);
     document.addEventListener("visibilitychange", invalidate);
     return () => {
       controller.abort(); if (expiry !== undefined) clearTimeout(expiry);
       window.removeEventListener("focus", invalidate);
+      window.removeEventListener("toposync:activity-changed", invalidate);
       window.removeEventListener("toposync:identity-gallery-changed", invalidate);
       document.removeEventListener("visibilitychange", invalidate);
     };
@@ -117,7 +150,6 @@ export function ActivityView({ notification, occurrenceId, panels, expectPhoto, 
       if (controller.signal.aborted) return;
       setView({ key, data: null, error: null });
       window.dispatchEvent(new Event("toposync:activity-changed"));
-      reload();
     } catch (error) {
       if (!controller.signal.aborted && !isAbortError(error)) {
         setView({ key, data: null, error: activityError(error) });
@@ -129,11 +161,17 @@ export function ActivityView({ notification, occurrenceId, panels, expectPhoto, 
   const number = (value: number) => activityNumber(locale, value);
   const seconds = (value: number) => activityMeasure(t, locale, value, "second");
   const days = (value: number) => activityMeasure(t, locale, value, "day");
+  if (!detailsOpen && !data) return null;
   if (error && !data) return <section className="activityView" aria-label={t("activity.title")}><p role="alert">{t(`activity.${error}`)}</p><button className="chipButton" type="button" onClick={reload}>{t("activity.refresh")}</button></section>;
   if (!data) return <p role="status">{t("activity.loading")}</p>;
   const occurrence = data.occurrence;
   const participants = Object.values(occurrence.participants);
   const participant = selected === "__group__" ? undefined : participants.find(item => item.id === selected) || participants[0];
+  const sequence = identifier && <ActivitySequence key={`${identifier}:${participant?.id || "group"}`} identifier={identifier} participant={participant?.id || ""}
+      observedEnd={occurrence.last_observed_at} clockDomain={occurrence.clock_domain} expectPhoto={expectPhoto}
+      evidence={occurrence.evidence} expiresAt={occurrence.expires_at} sources={sources} detailsOpen={detailsOpen}
+      onAccessLost={onAccessLost} />;
+  if (!detailsOpen) return <section>{sequence}</section>;
   const samples = participant ? participantEvidence(occurrence, participant.id) : [];
   const start = Math.min(page, Math.max(0, Math.ceil(samples.length / pageSize) - 1)) * pageSize;
   const name = (item: (typeof participants)[number], index: number) => item.identification.status === "recognized" && item.identification.name
@@ -156,9 +194,7 @@ export function ActivityView({ notification, occurrenceId, panels, expectPhoto, 
       && <p>{t("activity.lastConfirmation", { offset: seconds(offset) })}</p>}
     {visit && occurrence.close_reason && <p>{t(`activity.reason_${occurrence.close_reason}`, {}, t("activity.reason_other"))}</p>}
     {data.maintenance_error && <p role="alert">{t("activity.maintenance_error")}</p>}
-    {identifier && <ActivitySequence key={`${identifier}:${participant?.id || "group"}`} identifier={identifier} participant={participant?.id || ""}
-      observedEnd={occurrence.last_observed_at} clockDomain={occurrence.clock_domain} expectPhoto={expectPhoto}
-      evidence={occurrence.evidence} sources={sources} />}
+    {sequence}
     {occurrenceId && occurrenceId === occurrence.id && panels?.map(panel =>
       <React.Fragment key={panel.id}>{panel.renderOccurrence?.(occurrenceId)}</React.Fragment>)}
     {occurrence.coverage.samples_truncated && <p role="status">{t("activity.sampleLimit")}</p>}

@@ -16,6 +16,7 @@ type Props = {
   notificationOverlay: Notification2DOverlay | null;
   notificationId?: string;
   autoFrameNotification?: boolean;
+  frameOnlyNotification?: boolean;
   stateVersion: number;
 };
 
@@ -23,7 +24,7 @@ type Mode = "initial" | "overview" | "notification" | "manual";
 
 export function useMain2DViewport({
   compositionId, bounds, stageWidth, stageHeight, initialViewBounds, maximumZoom,
-  notificationOverlay, notificationId, autoFrameNotification = true, stateVersion,
+  notificationOverlay, notificationId, autoFrameNotification = true, frameOnlyNotification = false, stateVersion,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewportSize, setViewportSize] = useState({ width: 1, height: 1 });
@@ -76,13 +77,13 @@ export function useMain2DViewport({
     const pin = notificationOverlay?.pin();
     if (!pin) return;
     const points = pinPoints(pin).map(p => projectWorldToStage(p, layout.bounds, layout.stageWidth, layout.stageHeight));
-    if (!layout.area) points.push({ x: 0, y: 0 }, { x: layout.stageWidth, y: layout.stageHeight });
+    if (!layout.area && !frameOnlyNotification) points.push({ x: 0, y: 0 }, { x: layout.stageWidth, y: layout.stageHeight });
     const next = fitNotificationPoints(layout.viewportWidth, layout.viewportHeight, points);
     if (!next) return;
     framedId.current = notificationId;
     framing.current.didFit();
     apply(next, "notification");
-  }, [layout, notificationId, notificationOverlay, selection]);
+  }, [layout, notificationId, notificationOverlay, selection, frameOnlyNotification]);
 
   useLayoutEffect(() => {
     framing.current.select(`${compositionId}:${selection ?? ""}`);

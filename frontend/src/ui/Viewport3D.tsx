@@ -1,5 +1,7 @@
 import { fitCameraAngledOverview, initialOverviewBounds, updateOverviewDepth } from "../../shared/overview3d";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { SpatialContext } from "./activity/SpatialActivity";
+import { SpatialMarkers } from "./activity/SpatialMarkers";
 import { useLivePositions } from "./automatic/LivePositions";
 import { NotificationFraming } from "./notifications/notificationFraming";
 import * as THREE from "three";
@@ -21,6 +23,68 @@ import type {
 import { DEFAULT_THEME_ID } from "../util/theme";
 import { i18n } from "../util/i18n";
 
+type ProjectionListener = (camera: THREE.PerspectiveCamera, width: number, height: number, boundsChanged: boolean) => void;
+
+function SpatialMarkers3D({ listener, requestRender, tracked, focusables, overlay }: {
+  overlay: React.MutableRefObject<Notification3DOverlay | null>;
+  tracked: React.MutableRefObject<Map<string, Tracked>>;
+  focusables: Array<{ id: string }>;
+  listener: React.MutableRefObject<ProjectionListener | null>;
+  requestRender: React.MutableRefObject<(() => void) | null>;
+}) {
+  const layer = React.useContext(SpatialContext);
+  const enabled = Boolean(layer?.points.length);
+  const [view, setView] = useState<{ matrix: THREE.Matrix4; width: number; height: number }>();
+  useEffect(() => {
+    if (!enabled) return;
+    // Share the renderer frame. Animated models can redraw without moving the camera.
+    const current = new THREE.Matrix4();
+    let last: typeof view;
+    listener.current = (camera, width, height, boundsChanged) => {
+      current.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      if (!boundsChanged && last && width === last.width && height === last.height && current.equals(last.matrix)) return;
+      last = { matrix: current.clone(), width, height };
+      setView(last);
+    };
+    requestRender.current?.();
+    return () => { listener.current = null; };
+  }, [enabled, listener, requestRender]);
+  if (!enabled || !view) return null;
+  const { width, height, matrix } = view;
+  const pixel = new THREE.Vector3();
+  const project = (point: CompositionElement["position"] & { elementId?: string }) => {
+    // An extension may mount its model above the element's local origin.
+    const anchor = point.elementId ? tracked.current.get(point.elementId)?.center ?? point : point;
+    pixel.set(anchor.x, anchor.y, anchor.z).applyMatrix4(matrix);
+    if (pixel.z < -1 || pixel.z > 1) return null;
+    return { x: (pixel.x + 1) * width / 2, y: (1 - pixel.y) * height / 2 };
+  };
+  const controls = focusables.flatMap(({ id }) => {
+    const center = tracked.current.get(id)?.center;
+    const point = center && project(center);
+    return point ? [{ screenX: point.x, screenY: point.y }] : [];
+  });
+  // Project long routes in short sections. The outer rectangle of a diagonal route
+  // alone could reserve the entire centre of the scene even on a desktop.
+  const bounds = overlay.current?.bounds?.();
+  const obstacles = [];
+  if (bounds) {
+    const width = bounds.maxX - bounds.minX, depth = bounds.maxZ - bounds.minZ;
+    const across = width >= depth;
+    const sections = Math.max(1, Math.min(12, Math.ceil(Math.max(width, depth) / 2)));
+    for (let i = 0; i < sections; i++) {
+      const xs = across ? [i, i + 1].map(n => bounds.minX + width * n / sections) : [bounds.minX, bounds.maxX];
+      const zs = across ? [bounds.minZ, bounds.maxZ] : [i, i + 1].map(n => bounds.minZ + depth * n / sections);
+      const corners = xs.flatMap(x => zs.flatMap(z => [0, 0.8].flatMap(y => project({ x, y, z }) ?? [])));
+      if (corners.length) obstacles.push({
+        left: Math.min(...corners.map(p => p.x)) - 8, right: Math.max(...corners.map(p => p.x)) + 8,
+        top: Math.min(...corners.map(p => p.y)) - 8, bottom: Math.max(...corners.map(p => p.y)) + 8,
+      });
+    }
+  }
+  return <SpatialMarkers width={width} height={height} controls={controls} obstacles={obstacles} project={project} />;
+}
+
 type Props = {
   elements: CompositionElement[];
   elementTypesById: Record<string, ElementType>;
@@ -38,6 +102,7 @@ type CameraView = "area" | "all" | "notification" | "manual";
 
 type Tracked = {
   type: string;
+  center?: THREE.Vector3;
   instance: Element3DInstance;
   last: CompositionElement;
 };
@@ -98,12 +163,15 @@ function expandBoundsByVisibleObject(target: THREE.Box3, root: THREE.Object3D): 
 function computeTrackedBounds(tracked: Map<string, Tracked>): THREE.Box3 | null {
   const out = new THREE.Box3();
   out.makeEmpty();
-  let hasAny = false;
+  const bounds = new THREE.Box3();
   for (const entry of tracked.values()) {
     entry.instance.object.updateWorldMatrix(true, true);
-    if (expandBoundsByVisibleObject(out, entry.instance.object)) hasAny = true;
+    if (expandBoundsByVisibleObject(bounds.makeEmpty(), entry.instance.object)) {
+      entry.center = bounds.getCenter(entry.center ?? new THREE.Vector3());
+      out.union(bounds);
+    } else entry.center = undefined;
   }
-  return hasAny ? out : null;
+  return out.isEmpty() ? null : out;
 }
 
 function fitCameraTopDown(camera: THREE.PerspectiveCamera, controls: OrbitControls, bounds: THREE.Box3): void {
@@ -238,6 +306,7 @@ export function Viewport3D({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const captureProjectionRef = useRef<ProjectionListener | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const trackedRef = useRef<Map<string, Tracked>>(new Map());
@@ -608,7 +677,8 @@ export function Viewport3D({
 
       // Renderer invalidations include models arriving after the first paint or after a gesture.
       // Camera motion needs only a depth update, never a traversal of the scene.
-      if (sceneBoundsDirtyRef.current) {
+      const boundsChanged = sceneBoundsDirtyRef.current;
+      if (boundsChanged) {
         sceneBoundsDirtyRef.current = false;
         const previous = sceneBoundsRef.current;
         const bounds = computeTrackedBounds(trackedRef.current);
@@ -631,6 +701,7 @@ export function Viewport3D({
         updateOverviewDepth(camera, sceneBoundsRef.current, depthScratch, controls);
         renderer.render(scene, camera);
         labelRenderer.render(scene, camera);
+        captureProjectionRef.current?.(camera, lastSize.width, lastSize.height, boundsChanged);
       }
 
       if (wantsNextFrame || needsRender) {
@@ -1173,6 +1244,8 @@ export function Viewport3D({
   }
 
   return <div className="viewportRoot" ref={containerRef} tabIndex={0} onKeyDown={handleKeyDown}>
+    <SpatialMarkers3D listener={captureProjectionRef} requestRender={requestRenderRef}
+      tracked={trackedRef} focusables={focusables} overlay={notificationOverlayRef} />
     {onElementActivated && <button type="button" className="button viewportRecenter" onPointerDown={event => event.stopPropagation()}
       onClick={() => {
         notificationFramingRef.current.interact();

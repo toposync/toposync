@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 import unicodedata
+from array import array
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +67,18 @@ CREATE TABLE IF NOT EXISTS notification_derivative_cutoff(
   provider TEXT NOT NULL, scope TEXT NOT NULL, through REAL NOT NULL, PRIMARY KEY(provider, scope)
 );
 
+-- Reads made without advancing the user's legacy global cursor.
+CREATE TABLE IF NOT EXISTS notification_viewed (
+  seq INTEGER NOT NULL,
+  viewer_id TEXT NOT NULL,
+  PRIMARY KEY(seq, viewer_id)
+) WITHOUT ROWID;
+
+CREATE TRIGGER IF NOT EXISTS notification_remove_viewed AFTER DELETE ON notification
+BEGIN
+  DELETE FROM notification_viewed WHERE seq = OLD.seq;
+END;
+
 CREATE TABLE IF NOT EXISTS notification_state (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -73,6 +86,16 @@ CREATE TABLE IF NOT EXISTS notification_state (
 """
 
 _LAST_VIEWED_SEQ_KEY = "last_viewed_seq"
+_VIEWED_SQL = """(
+    seq <= COALESCE((SELECT CAST(value AS INTEGER) FROM notification_state WHERE key = ?), 0)
+    OR EXISTS (SELECT 1 FROM notification_viewed v WHERE v.seq = notification.seq AND v.viewer_id = ?)
+)"""
+# The partial index is maintained with the notification, including CLOSE and restart updates.
+_ONGOING_SQL = """CASE WHEN json_valid(payload_json) THEN
+    json_type(payload_json, '$.realtime') = 'true'
+    AND lower(trim(json_extract(payload_json, '$.status'))) = 'open'
+    AND coalesce(lower(trim(json_extract(payload_json, '$.lifecycle'))), '') IN ('', 'open', 'update')
+    ELSE 0 END"""
 _PRIORITY_BUCKET_BACKFILL_KEY = "priority_bucket_backfill_v2"
 _SQLITE_PROGRESS_INTERRUPT_OPCODES = 100
 _PRIORITY_BUCKET_SQL = """
@@ -90,6 +113,18 @@ END
 _VISIBLE_PRIORITY_BUCKETS = {"low", "medium", "high"}
 _VALID_PRIORITY_BUCKETS = {*_VISIBLE_PRIORITY_BUCKETS, "silent"}
 _CancelCheck = Callable[[], None]
+
+
+class NotificationSelectionChanged(Exception):
+    """The authorized selection is no longer the one shown to the viewer."""
+
+
+def _selection_revision(viewer_id: str, sequences: array) -> str:
+    # The autoincrement sequence is the immutable identity used for read receipts.
+    # Both queries return the same ordered, fixed-width keys, including viewed rows.
+    digest = hashlib.sha256(viewer_id.encode() + b"\0")
+    digest.update(sequences)
+    return digest.hexdigest()
 
 
 def _evaluated_before(evaluated, cutoff):
@@ -176,6 +211,7 @@ class NotificationRecord:
     created_at: float
     updated_at: float
     dedupe_key: str | None = None
+    viewed: bool | None = None
 
 
 class NotificationStore:
@@ -183,6 +219,7 @@ class NotificationStore:
         self.path = path
         self._lock = threading.RLock()
         self._conn = _connect(self.path)
+        self._receipt_changes = 0
         self._derivative_policies = {}
         self._init_db()
 
@@ -226,6 +263,13 @@ class NotificationStore:
                 "CREATE INDEX IF NOT EXISTS idx_notification_type_seq ON notification(type, seq DESC)"
             )
             self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_notification_priority_created ON notification(priority_bucket, created_at)"
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_notification_ongoing ON notification(updated_at DESC, seq DESC) "
+                f"WHERE {_ONGOING_SQL}"
+            )
+            self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS notification_state (
                   key   TEXT PRIMARY KEY,
@@ -259,6 +303,7 @@ class NotificationStore:
 
         return NotificationRecord(
             seq=int(row["seq"]),
+            viewed=bool(row["viewed"]) if "viewed" in row.keys() else None,
             id=str(row["id"]),
             type=str(row["type"]),
             title=str(row["title"]),
@@ -270,6 +315,16 @@ class NotificationStore:
             updated_at=float(row["updated_at"] or 0.0),
             dedupe_key=str(row["dedupe_key"]) if row["dedupe_key"] else None,
         )
+
+    @staticmethod
+    def _visibility_check(read_filter: ReadFilter | None) -> Callable[[str], bool]:
+        def visible(blob):
+            try:
+                payload = json.loads(blob) if blob else {}
+                return isinstance(payload, dict) and retained(payload) and (read_filter is None or read_filter(payload))
+            except (ValueError, TypeError, RecursionError):
+                return False
+        return visible
 
     def _run_read(
         self,
@@ -290,13 +345,7 @@ class NotificationStore:
             return 0
 
         conn = _connect(self.path, read_only=True)
-        def visible(blob):
-            try:
-                payload = json.loads(blob) if blob else {}
-                return isinstance(payload, dict) and retained(payload) and (read_filter is None or read_filter(payload))
-            except (ValueError, TypeError, RecursionError):
-                return False
-        conn.create_function("notification_visible", 1, visible)
+        conn.create_function("notification_visible", 1, self._visibility_check(read_filter))
         try:
             if cancel_check is not None:
                 cancel_check()
@@ -351,11 +400,10 @@ class NotificationStore:
         row = self._run_read(read, cancel_check=cancel_check, read_filter=read_filter)
         return self._row_to_record(row) if row is not None else None
 
-    def list(
-        self,
+    @staticmethod
+    def _history_clause(
         *,
         before: int | None = None,
-        limit: int = 50,
         priorities: list[str] | tuple[str, ...] | None = None,
         types: list[str] | tuple[str, ...] | None = None,
         query: str | None = None,
@@ -364,12 +412,10 @@ class NotificationStore:
         created_after: float | None = None,
         created_before: float | None = None,
         include_silent: bool = False,
-        cancel_check: _CancelCheck | None = None,
-        read_filter: ReadFilter | None = None,
-    ) -> tuple[list[NotificationRecord], int | None]:
-        limit = max(1, min(250, int(limit)))
+        defer_visibility: bool = False,
+    ) -> tuple[str, list[Any]]:
         before_n = int(before) if before is not None else None
-        where_sql: list[str] = ["notification_visible(payload_json)"]
+        where_sql: list[str] = []
         params: list[Any] = []
 
         for value in (created_after, created_before):
@@ -411,8 +457,14 @@ class NotificationStore:
         if notification_ids is not None:
             if not isinstance(notification_ids, list) or any(not isinstance(value, str) or not 1 <= len(value) <= 128 for value in notification_ids):
                 raise ValueError("Notification identifiers must be nonempty strings")
-            where_sql.append("id IN (SELECT value FROM json_each(?))")
-            params.append(json.dumps(notification_ids))
+            if len(notification_ids) == 1:
+                where_sql.append("id = ?")
+                params.append(notification_ids[0])
+            elif notification_ids:
+                where_sql.append("id IN (SELECT value FROM json_each(?))")
+                params.append(json.dumps(notification_ids))
+            else:
+                where_sql.append("1 = 0")
 
         requested_types = _clean_strings(types)
         if requested_types:
@@ -453,16 +505,70 @@ class NotificationStore:
             where_sql.append(f"notification_search_text({searchable}) LIKE ? ESCAPE '\\'")
             params.append(f"%{_escape_like(term)}%")
 
-        where_clause = f"WHERE {' AND '.join(where_sql)}" if where_sql else ""
+        # Check source permissions after cheap indexed and time predicates.
+        if not defer_visibility:
+            where_sql.append("notification_visible(payload_json)")
+        return "WHERE " + " AND ".join(where_sql), params
+
+    def list(
+        self,
+        *,
+        before: int | None = None,
+        limit: int = 50,
+        priorities: list[str] | tuple[str, ...] | None = None,
+        types: list[str] | tuple[str, ...] | None = None,
+        query: str | None = None,
+        data_filter: dict[str, str] | None = None,
+        notification_ids: list[str] | None = None,
+        created_after: float | None = None,
+        created_before: float | None = None,
+        include_silent: bool = False,
+        cancel_check: _CancelCheck | None = None,
+        viewer_id: str | None = None,
+        read_filter: ReadFilter | None = None,
+        ongoing: bool = False,
+    ) -> tuple[list[NotificationRecord], int | None]:
+        limit = max(1, min(250, int(limit)))
+        # For a bounded interval, project only candidate keys through the time
+        # index. In the outer query visit them newest first, checking permissions
+        # until the page fills, even when gaps or hidden rows are present.
+        period_page = not ongoing and (created_after is not None or created_before is not None)
+        where_clause, params = self._history_clause(
+            before=before, priorities=priorities, types=types, query=query,
+            data_filter=data_filter, notification_ids=notification_ids, created_after=created_after,
+            created_before=created_before, include_silent=include_silent,
+            defer_visibility=period_page,
+        )
+        if period_page:
+            where_clause = (
+                f"WHERE seq IN (SELECT seq FROM notification {where_clause}) "
+                "AND notification_visible(payload_json)"
+            )
+        viewed = ""
+        if viewer_id is not None:
+            viewed = f", {_VIEWED_SQL} AS viewed"
+            params = [_LAST_VIEWED_SEQ_KEY + ":" + viewer_id, viewer_id, *params]
         params.append(limit)
+        # For an unbounded multi-priority page, scan the rowid in sequence order.
+        # A priority index would authorize and sort the entire history before LIMIT.
+        by_sequence = (
+            created_after is None and created_before is None
+            and not types and notification_ids is None and len(priorities or ()) != 1
+        )
+        source = "notification NOT INDEXED" if by_sequence or period_page else "notification"
+        order = "seq DESC"
+        if ongoing:
+            source = "notification INDEXED BY idx_notification_ongoing"
+            where_clause += f" AND {_ONGOING_SQL}"
+            order = "updated_at DESC, seq DESC"
 
         def read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
             cur = conn.execute(
                 f"""
-                SELECT seq, id, type, title, description, image_path, payload_json, priority_bucket, created_at, updated_at, dedupe_key
-                FROM notification
+                SELECT seq, id, type, title, description, image_path, payload_json, priority_bucket, created_at, updated_at, dedupe_key{viewed}
+                FROM {source}
                 {where_clause}
-                ORDER BY seq DESC
+                ORDER BY {order}
                 LIMIT ?
                 """,
                 tuple(params),
@@ -471,7 +577,7 @@ class NotificationStore:
 
         rows = self._run_read(read, cancel_check=cancel_check, read_filter=read_filter)
         records = [self._row_to_record(r) for r in rows]
-        next_cursor = records[-1].seq if records else None
+        next_cursor = records[-1].seq if records and not ongoing else None
         return records, next_cursor
 
     def data_options(self, field: str, label_field: str, *, cancel_check: _CancelCheck | None = None, read_filter: ReadFilter | None = None) -> list[dict[str, Any]]:
@@ -501,6 +607,34 @@ class NotificationStore:
             """, (f"$.data.{field}", f"$.data.{field}", f"$.data.{label_field}", f"$.data.{label_field}", *([collection] if activity else []))).fetchall()
         return [{"value": row["value"], "label": row["label"] if isinstance(row["label"], str) and 0 < len(row["label"]) <= 512 else None}
                 for row in self._run_read(read, cancel_check=cancel_check, read_filter=read_filter)]
+
+    def capture_revision(self) -> tuple[int, int]:
+        with self._lock:
+            # Local read receipts cannot affect evidence. Commits on other connections
+            # still invalidate the cache, as their changed rows are unknown here.
+            changes = self._conn.total_changes - self._receipt_changes
+            return changes, self._conn.execute("PRAGMA data_version").fetchone()[0]
+
+    def matching_capture_notice_ids(
+        self, *, filters: dict[str, Any], read_filter: ReadFilter, cancel_check: _CancelCheck,
+    ) -> set[str]:
+        """Apply the bell's visibility and search rules across all pages, without loading images."""
+        where, params = self._history_clause(**filters)
+
+        def read(conn):
+            return {row["id"] for row in conn.execute(f"SELECT id FROM notification {where}", params)}
+
+        return self._run_read(read, cancel_check=cancel_check, read_filter=read_filter)
+
+    def visit_capture_references(
+        self, visit: Callable[[str, str | None, dict, str], None], *, cancel_check: _CancelCheck,
+    ) -> None:
+        def read(conn):
+            for row in conn.execute("SELECT id, image_path, payload_json, priority_bucket FROM notification"):
+                cancel_check()
+                visit(row["id"], row["image_path"], self._row_to_payload(row["payload_json"]), row["priority_bucket"])
+
+        self._run_read(read, cancel_check=cancel_check)
 
     def file_visible(self, path: str, *, read_filter: ReadFilter) -> bool:
         # Shared evidence requires access to every referring record.
@@ -800,13 +934,99 @@ class NotificationStore:
             )
         )
 
+    def count_summary(
+        self,
+        *,
+        viewer_id: str,
+        filters: dict[str, Any],
+        read_filter: ReadFilter | None = None,
+        cancel_check: _CancelCheck | None = None,
+    ) -> dict[str, Any]:
+        where, params = self._history_clause(**filters)
+
+        def read(conn: sqlite3.Connection) -> dict[str, Any]:
+            counts = {"low": 0, "medium": 0, "high": 0}
+            unread = counts.copy()
+            sequences = array("q")
+            for row in conn.execute(
+                f"""
+                SELECT seq, priority_bucket, NOT {_VIEWED_SQL} AS unread
+                FROM notification {where}
+                ORDER BY seq
+                """,
+                (_LAST_VIEWED_SEQ_KEY + ":" + viewer_id, viewer_id, *params),
+            ):
+                counts[row["priority_bucket"]] += 1
+                unread[row["priority_bucket"]] += row["unread"]
+                sequences.append(row["seq"])
+            return {
+                "total": sum(counts.values()), "by_priority": counts,
+                "unread_total": sum(unread.values()), "unread_by_priority": unread,
+                "through_seq": sequences[-1] if sequences else 0,
+                "selection_revision": _selection_revision(viewer_id, sequences),
+            }
+
+        return self._run_read(read, cancel_check=cancel_check, read_filter=read_filter)
+
+    def mark_selection_viewed(
+        self,
+        *,
+        viewer_id: str,
+        filters: dict[str, Any],
+        through_seq: int | None,
+        read_filter: ReadFilter,
+        selection_revision: str | None = None,
+    ) -> bool:
+        """A bulk read must still match the displayed set, even across updates in place."""
+        where, params = self._history_clause(
+            before=through_seq + 1 if through_seq is not None else None, **filters,
+        )
+        with self._lock:
+            conn = self._conn
+            conn.create_function("notification_visible", 1, self._visibility_check(read_filter))
+            try:
+                if through_seq is not None:
+                    with conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        sequences = array("q", (row[0] for row in conn.execute(
+                            f"SELECT seq FROM notification {where} ORDER BY seq", params,
+                        )))
+                        if selection_revision != _selection_revision(viewer_id, sequences):
+                            raise NotificationSelectionChanged
+                        # Write exactly the validated keys. Do not re-evaluate the filter
+                        # or a moving expiry predicate in a second selection.
+                        last = self._get_state_int_unlocked(_LAST_VIEWED_SEQ_KEY + ":" + viewer_id)
+                        cursor = conn.executemany(
+                            "INSERT OR IGNORE INTO notification_viewed(seq, viewer_id) VALUES (?, ?)",
+                            ((seq, viewer_id) for seq in sequences if seq > last),
+                        )
+                    self._receipt_changes += cursor.rowcount
+                    return True
+                cursor = conn.execute(
+                    f"""
+                    INSERT OR IGNORE INTO notification_viewed(seq, viewer_id)
+                    SELECT seq, ? FROM notification {where}
+                    AND seq > ?
+                    """,
+                    (viewer_id, *params, self._get_state_int_unlocked(_LAST_VIEWED_SEQ_KEY + ":" + viewer_id)),
+                )
+                self._receipt_changes += cursor.rowcount
+                if not cursor.rowcount and filters.get("notification_ids"):
+                    return conn.execute(f"SELECT 1 FROM notification {where} LIMIT 1", params).fetchone() is not None
+                return True
+            finally:
+                conn.create_function("notification_visible", 1, None)
+
     def mark_all_viewed(self, *, viewer_id: str = "") -> int:
         with self._lock:
             seq = max(
                 self._max_seq_unlocked(),
                 self._get_state_int_unlocked(_LAST_VIEWED_SEQ_KEY + ":" + viewer_id, 0),
             )
+            previous = self._conn.total_changes
             self._set_state_int_unlocked(_LAST_VIEWED_SEQ_KEY + ":" + viewer_id, seq)
+            self._conn.execute("DELETE FROM notification_viewed WHERE viewer_id = ? AND seq <= ?", (viewer_id, seq))
+            self._receipt_changes += self._conn.total_changes - previous
             return seq
 
     def count_by_priority(

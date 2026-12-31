@@ -3,6 +3,8 @@ import type { CompositionElement, ElementType, Main2DMarker } from "@toposync/pl
 
 import { useRepeatedPress } from "../../../shared/useRepeatedPress";
 import { i18n } from "../../util/i18n";
+import { notificationObstacles, type ScreenNotification } from "../activity/SpatialLayout";
+import { SpatialMarkers } from "../activity/SpatialMarkers";
 import { Icon } from "../Icon";
 import { Modal } from "../Modal";
 import { clusterMain2DMarkers, type Main2DMarkerStage, type ViewTransform } from "./shared";
@@ -12,6 +14,8 @@ type Props = {
   elementTypesById: Record<string, ElementType>;
   markers: Main2DMarkerStage[];
   transform: ViewTransform;
+  notificationPin: ScreenNotification | null;
+  projectCapture: React.ComponentProps<typeof SpatialMarkers>["project"];
   viewportSize: { width: number; height: number };
   onElementActivated?: (elementId: string, intent?: "click" | "dblclick" | "longpress") => void;
 };
@@ -23,7 +27,7 @@ function stateClass(marker: Main2DMarker) {
   return "";
 }
 
-export function Main2DMarkers({ elements, elementTypesById, markers, transform, viewportSize, onElementActivated }: Props) {
+export function Main2DMarkers({ elements, elementTypesById, markers, transform, projectCapture, notificationPin, viewportSize, onElementActivated }: Props) {
   const { t } = i18n.useI18n();
   const timers = useRef(new Map<string, number>());
   const repeatedPress = useRepeatedPress();
@@ -32,6 +36,7 @@ export function Main2DMarkers({ elements, elementTypesById, markers, transform, 
     markers, transform, thresholdPx: 44 * 0.92,
     clusterTitle: count => t("core.ui.main2d.cluster.tooltip", { count }, `${count} items`),
   }), [markers, transform, t]);
+  const obstacles = useMemo(() => notificationPin ? notificationObstacles(notificationPin) : [], [notificationPin]);
   const types = useMemo(() => new Map(elements.map(element => [element.id, elementTypesById[element.type]])),
     [elements, elementTypesById]);
 
@@ -67,12 +72,23 @@ export function Main2DMarkers({ elements, elementTypesById, markers, transform, 
   }
 
   return <>
+    <SpatialMarkers project={projectCapture} {...viewportSize} controls={entries} obstacles={obstacles} />
     {entries.map(entry => {
       // An off-screen button can scroll the clipped scene out of alignment on Tab.
       if (entry.screenX < 0 || entry.screenX >= viewportSize.width ||
           entry.screenY < 0 || entry.screenY >= viewportSize.height) return null;
       const style = { left: entry.screenX, top: entry.screenY };
       if (entry.kind === "cluster") {
+        // Keep the device count legible without cutting a hole in the selected trail.
+        const corner = [[1, -1], [-1, -1], [1, 1], [-1, 1]].find(([x, y]) => {
+          const cx = entry.screenX + x * 14, cy = entry.screenY + y * 16;
+          return !obstacles.some(area => area.left < cx + 14 && area.right > cx - 14 &&
+            area.top < cy + 10 && area.bottom > cy - 10);
+        });
+        const countStyle = corner && {
+          ...(corner[0] < 0 && { left: -4, right: "auto" }),
+          ...(corner[1] > 0 && { bottom: -4, top: "auto" }),
+        };
         return <button key={entry.id} type="button" data-viewport-marker=""
           className="main2dMarkerButton main2dMarkerCluster" title={entry.title} aria-label={entry.title}
           style={style} onClick={event => {
@@ -80,7 +96,7 @@ export function Main2DMarkers({ elements, elementTypesById, markers, transform, 
             setGroup(new Set(entry.markers.map(item => item.id)));
           }}>
           <Icon name="layer-group" />
-          <span className="main2dMarkerClusterCount">{entry.markers.length}</span>
+          <span className="main2dMarkerClusterCount" style={countStyle}>{entry.markers.length}</span>
         </button>;
       }
       const action = entry.hasPrimaryAction ?? !!types.get(entry.elementId)?.primaryAction;

@@ -1,6 +1,7 @@
+import { controlObstacle, notificationObstacles, type Obstacle } from "../activity/SpatialLayout";
 import { LivePositionMarkers } from "../automatic/LivePositions";
 import { notificationTitle } from "../notifications/pipelinesNotifications";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type * as L from "leaflet";
 import type { ElementType, Main2DMarker, Notification, Notification2DOverlay, Notification2DPin, NotificationRenderer } from "@toposync/plugin-api";
 import type { Composition } from "../../util/api";
@@ -37,7 +38,9 @@ function ElementButton({ marker, onActivate }: { marker: Main2DMarker; onActivat
 type ScreenMarker = Main2DMarker & { elementId: string; screenX: number; screenY: number };
 type ScreenPin = Notification2DPin & { notification: Notification; screenX: number; screenY: number; segments: Array<Array<{ x: number; y: number }>> };
 
-export function GeographicCompositionLayer({ map, composition, reference, elementTypesById, notifications, notificationRenderers, activeNotificationId, selected, onChooseElements, onActivate, onNotification, onImage }: {
+export function GeographicCompositionLayer({ map, composition, reference, elementTypesById, notifications, notificationRenderers, activeNotificationId, selected, onChooseElements, onActivate, onNotification, onImage, onObstacles, onNotificationLocated }: {
+  onObstacles?: (id: string, areas: Obstacle[]) => void;
+  onNotificationLocated?: (id: string) => void;
   map: L.Map; composition: Composition; reference: Georeference; elementTypesById: Record<string, ElementType>;
   notifications: Notification[]; notificationRenderers: NotificationRenderer[]; activeNotificationId?: string | null; selected: boolean;
   onChooseElements?: (targets: GeographicTarget[]) => void;
@@ -52,6 +55,12 @@ export function GeographicCompositionLayer({ map, composition, reference, elemen
     position: { lat: number; lng: number }; trail: Array<Array<{ lat: number; lng: number }>> }>());
   const [markers, setMarkers] = useState<ScreenMarker[]>([]);
   const [pins, setPins] = useState<ScreenPin[]>([]);
+  // An overlay may obtain its first coordinates after the notification itself.
+  // Signal the transition once, independently of map movements and playback ticks.
+  const locatedId = pins.find(pin => pin.notification.id === activeNotificationId)?.notification.id;
+  useLayoutEffect(() => {
+    if (locatedId) onNotificationLocated?.(locatedId);
+  }, [locatedId, onNotificationLocated]);
   const [version, setVersion] = useState(0);
   const invalidate = useCallback(() => setVersion(value => value + 1), []);
   useEffect(() => {
@@ -157,6 +166,19 @@ export function GeographicCompositionLayer({ map, composition, reference, elemen
     markers: markers.map(marker => ({ ...marker, id: marker.elementId, stageX: marker.screenX, stageY: marker.screenY })),
     transform: { x: 0, y: 0, scale: 1 }, thresholdPx: 44, clusterTitle: count => t("core.map.devices", { count }),
   }), [markers, t]);
+  useLayoutEffect(() => {
+    if (!onObstacles) return;
+    const occupied = markerGroups.map(marker => controlObstacle(marker, marker.kind === "cluster" ? 32 : 22));
+    for (const pin of pins) {
+      if (pin.notification.id !== activeNotificationId) continue;
+      const companions = pin.companions?.map(item => {
+        const point = projectLocation(map, localToGeographic(item, reference));
+        return { screenX: point.x, screenY: point.y, image: item.image };
+      });
+      occupied.push(...notificationObstacles({ ...pin, companions, trails: pin.segments }));
+    }
+    onObstacles(composition.id, occupied);
+  }, [map, composition.id, reference, markerGroups, pins, activeNotificationId, onObstacles]);
   const eventLabel = (notification: Notification) => [notificationTitle(notification), notification.createdAt && Number.isFinite(Date.parse(notification.createdAt)) ? new Date(notification.createdAt).toLocaleString(locale) : ""].filter(Boolean).join(" · ");
   return <div className={`geographicCompositionLayer${selected ? " isSelected" : ""}`} data-composition-id={composition.id}>
     <LivePositionMarkers compositionId={composition.id} project={point => projectLocation(map, localToGeographic(point, reference))} />
@@ -166,7 +188,15 @@ export function GeographicCompositionLayer({ map, composition, reference, elemen
         <button type="button" className="geographicElementButton geographicCluster" aria-label={marker.title} onClick={() => onChooseElements?.(marker.markers.map(item => ({ compositionId: composition.id, elementId: item.elementId })))}><Icon name="layer-group" /><strong>{marker.markers.length}</strong></button>}
     </div>)}
     {pins.filter(pin => pin.notification.id === activeNotificationId).map(pin => <React.Fragment key={pin.notification.id}>
-      {pin.segments.map((trail, index) => <svg className="notification2dTrail" key={index} aria-hidden="true"><polyline fill="none" stroke={pin.priority === "high" ? "#ef4444" : pin.priority === "low" ? "#9aa4b2" : "#f59e0b"} opacity={1} strokeWidth={3} points={trail.map(point => `${point.x},${point.y}`).join(" ")} /></svg>)}
+      {pin.segments.length > 0 && <svg className="notification2dTrail" aria-hidden="true">
+        {pin.segments.map((trail, index) => {
+          const color = pin.priority === "high" ? "#ef4444" : pin.priority === "low" ? "#9aa4b2" : "#f59e0b";
+          return trail.length === 1
+            ? <circle key={index} cx={trail[0].x} cy={trail[0].y} r={4} fill={color} />
+            : <polyline key={index} fill="none" stroke={color} strokeWidth={3.5} strokeLinecap="round"
+                strokeLinejoin="round" points={trail.map(point => `${point.x},${point.y}`).join(" ")} />;
+        })}
+      </svg>}
         <div className={`geographicPinPosition${activeNotificationId === pin.notification.id && !pin.closed ? " isActive" : ""}`} style={{ left: pin.screenX, top: pin.screenY }}>
           <GeographicNotificationPin screenX={0} screenY={0} priority={pin.priority} closed={pin.closed} image={pin.image} companions={pin.companions?.map(item => { const point = projectLocation(map, localToGeographic(item, reference)); return { screenX: point.x - pin.screenX, screenY: point.y - pin.screenY, image: item.image }; })} />
         </div>

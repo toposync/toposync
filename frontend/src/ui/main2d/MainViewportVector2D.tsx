@@ -28,6 +28,7 @@ import {
 import { describeEffects, getOrCreateMain2DEffectManifest } from "./vectorEffectCache";
 
 type Props = {
+  preview?: boolean;
   elements: CompositionElement[];
   elementTypesById: Record<string, ElementType>;
   compositionId: string;
@@ -41,6 +42,7 @@ type Props = {
 const STAGE_PX_PER_METER = 96;
 
 export function MainViewportVector2D({
+  preview = false,
   compositionId,
   initialViewBounds,
   autoFrameNotification,
@@ -70,6 +72,7 @@ export function MainViewportVector2D({
   }, []);
 
   useEffect(() => {
+    if (preview) return;
     const unsubscribers: Array<() => void> = [];
     for (const element of elements) {
       const def = elementTypesById[element.type];
@@ -93,10 +96,11 @@ export function MainViewportVector2D({
         }
       }
     };
-  }, [elementTypesById, elements, invalidate]);
+  }, [elementTypesById, elements, invalidate, preview]);
 
   const rawMarkers = useMemo(() => {
     const out: Array<{ elementId: string; marker: Main2DMarker }> = [];
+    if (preview) return out;
     for (const element of elements) {
       const def = elementTypesById[element.type];
       if (!def?.getMain2DMarker) continue;
@@ -108,7 +112,7 @@ export function MainViewportVector2D({
       }
     }
     return out;
-  }, [elementTypesById, elements, stateVersion]);
+  }, [elementTypesById, elements, stateVersion, preview]);
 
   const bounds = useMemo(() => {
     const markerPoints = rawMarkers.map(({ marker }) => ({ x: marker.x, z: marker.z }));
@@ -138,7 +142,7 @@ export function MainViewportVector2D({
     return out;
   }, [bounds, rawMarkers, stageHeight, stageWidth]);
 
-  const effectTargets = useMemo(() => effectTargetsFor(elements, elementTypesById), [elementTypesById, elements, stateVersion]);
+  const effectTargets = useMemo(() => preview ? [] : effectTargetsFor(elements, elementTypesById), [elementTypesById, elements, stateVersion, preview]);
 
   const effectCacheKey = useMemo(() => effectTargets.length
     ? describeEffects({ elements, elementTypesById, bounds, targets: effectTargets }).signatureInput
@@ -200,7 +204,7 @@ export function MainViewportVector2D({
   }, [notificationOverlay]);
 
   const { containerRef, transform, viewportSize, gesture, frameNotification, recenter, returnLabel } = useMain2DViewport({
-    compositionId, initialViewBounds, autoFrameNotification, notificationId: activeNotification?.id,
+    compositionId, initialViewBounds, autoFrameNotification, frameOnlyNotification: preview, notificationId: activeNotification?.id,
     notificationOverlay, stateVersion,
     bounds, stageWidth, stageHeight, maximumZoom: 10,
   });
@@ -242,7 +246,7 @@ export function MainViewportVector2D({
       style={{ touchAction: "none" }}
       {...gesture}
     >
-      {onElementActivated && <button type="button" className="button viewportRecenter"
+      {(preview || onElementActivated) && <button type="button" className="button viewportRecenter"
         onClick={recenter}>{t(returnLabel)}</button>}
       <div className="mainVector2dStage">
         <svg
@@ -300,7 +304,7 @@ export function MainViewportVector2D({
       </div>
 
       <div className="main2dButtonsOverlay">
-        <LivePositionMarkers compositionId={compositionId} project={project} />
+        {!preview && <LivePositionMarkers compositionId={compositionId} project={project} />}
         {notificationPin ? <button className="notificationFrameButton" type="button"
           onClick={() => frameNotification(true)}>{t("core.ui.notifications.frame_selection", {}, "Frame occurrence")}</button> : null}
         {notificationPin ? (
@@ -314,8 +318,8 @@ export function MainViewportVector2D({
             companions={notificationPin.companions}
           />
         ) : null}
-        <Main2DMarkers key={compositionId} elements={elements} elementTypesById={elementTypesById}
-          markers={markersStage} transform={transform} viewportSize={viewportSize} onElementActivated={onElementActivated} />
+        {!preview && <Main2DMarkers key={compositionId} elements={elements} elementTypesById={elementTypesById}
+          markers={markersStage} transform={transform} projectCapture={project} notificationPin={notificationPin} viewportSize={viewportSize} onElementActivated={onElementActivated} />}
       </div>
 
       {effects.phase !== "ready" ? (

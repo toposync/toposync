@@ -1,4 +1,5 @@
 const { test, expect } = require("@playwright/test");
+const { deferred } = require("./fixtures/composition");
 const path = require("node:path");
 const os = require("node:os");
 const fs = require("node:fs/promises");
@@ -54,7 +55,13 @@ async function zoomOut(page, steps = 1) {
   for (let index = 0; index < steps; index++) await page.locator('.geographicLeaflet').press('-');
 }
 async function openPositionEditor(page) {
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const moreActions = page.locator('.openMainActions');
+  if (await moreActions.isVisible()) {
+    await moreActions.click();
+    await page.getByRole('button', { name: 'Edit · First', exact: true }).click();
+  } else {
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  }
   await page.getByRole('button', { name: 'Position on map', exact: true }).click();
 }
 async function openSearchEditor(page) {
@@ -152,6 +159,8 @@ test("device location and denial keep metadata and manual navigation available",
 test("detections, trails and details use their owning composition and update without duplicate pins", async ({ page, request }) => {
   await openMap(page);
   const owner = page.locator('.geographicCompositionLayer[data-composition-id="geographic-first"]');
+  await expect(owner.locator("[data-notification-id]")).toHaveCount(0);
+  await page.locator(".notificationCard").first().click();
   await expect(owner.locator("[data-notification-id]")).toHaveCount(1);
   await expect(owner.locator("polyline")).toHaveCount(1);
   await expect(page.locator('.geographicCompositionLayer[data-composition-id="geographic-second"] [data-notification-id]')).toHaveCount(0);
@@ -205,6 +214,10 @@ test("mobile layout, keyboard access and editor reuse permission without moving 
   await openMap(page, true);
   await page.getByRole("button", { name: "Allow external background", exact: true }).click();
   const before = await firstMetadata(request);
+  await expect(page.locator("[data-notification-id]")).toHaveCount(0);
+  await page.getByRole("button", { name: "Open notifications", exact: true }).click();
+  await page.locator(".notificationCard").filter({ hasText: "Synthetic detection" }).click();
+  await expect(page.locator("[data-notification-id]")).toHaveCount(1);
   await screenshot(page, "map-mobile.png");
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
   await openPositionEditor(page);
@@ -253,6 +266,12 @@ test("double click, long press and denied commands preserve the existing action 
   await expect(page.getByRole("dialog")).toBeVisible();
   expect(commands).toHaveLength(0);
   await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await target.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.locator(".modalBackdrop").click({ position: { x: 8, y: 8 } });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(commands).toHaveLength(0);
   const bounds = await target.boundingBox();
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.down();
@@ -302,7 +321,7 @@ test("device timeout and iframe permissions policy leave address search availabl
 
 test("map reads and controls retain the Home Assistant ingress prefix", async ({ page }) => {
   const requests = [];
-  await page.addInitScript(() => { window.__TOPOSYNC_PUBLIC_BASE_PATH__ = "/test-ingress"; });
+  await page.setExtraHTTPHeaders({ "x-ingress-path": "/test-ingress" });
   await page.route("**/test-ingress/**", async route => {
     requests.push(route.request().url());
     const url = new URL(route.request().url()); url.pathname = url.pathname.replace("/test-ingress", "");
@@ -397,6 +416,8 @@ test("two compositions, 200 elements and 100 loaded occurrences render only the 
   await page.goto("/");
   await page.getByRole("button", { name: "Continue without background", exact: true }).click();
   await expect(page.locator(".geographicCompositionLayer canvas")).toHaveCount(2);
+  await expect(page.locator(".notificationCard.isActive")).toHaveCount(0);
+  await page.locator(".notificationCard").first().click();
   await expect(page.locator("[data-notification-id]")).toHaveCount(1);
   const initialSources = await page.evaluate(() => window.__geographicTestLiveSources);
   const debuggerSession = await page.context().newCDPSession(page);
@@ -449,6 +470,8 @@ test.describe('map continuity', () => {
     await page.setViewportSize({ width: 375, height: 812 });
     await openMap(page);
     await page.getByRole('button', { name: 'Open notifications', exact: true }).click();
+    await expect(page.locator('.notificationCard.isActive')).toHaveCount(0);
+    await page.locator('.notificationCard').first().click();
     const summary = page.locator('.geographicSelection');
     await expect(summary).toContainText('Synthetic detection');
     await expect(page.locator('.railScroll')).toBeHidden();
@@ -470,14 +493,14 @@ test.describe('map continuity', () => {
     const title = 'A person remained near the entrance for a long time while another occurrence was recorded nearby';
     const records = Array.from({ length: 45 }, (_, index) => ({ id: `selection-${index}`, type: 'pipelines.tracking',
       title: index === 44 ? title : `Occurrence ${index}`, priority: 'high',
-      createdAt: new Date(Date.UTC(2026, 9, 13, 12, 45 - index)).toISOString(),
+      createdAt: new Date(Date.now() - (index + 1) * 60000).toISOString(),
       payload: { priority: 'high', composition_id: 'geographic-first', lifecycle: 'close' } }));
     await page.route('**/api/notifications/stream', route => route.fulfill({ body: '', contentType: 'text/event-stream' }));
     await page.route(/\/api\/notifications(?:\?.*)?$/, route => route.fulfill({ json: { notifications: records, next_cursor: null } }));
     await page.setViewportSize({ width: 375, height: 812 });
     await openMap(page);
     await page.getByRole('button', { name: 'Open notifications', exact: true }).click();
-    await page.getByRole('button', { name: 'Expand occurrence list' }).click();
+    await expect(page.locator('.railScroll')).toBeVisible();
     await page.locator('.notificationCard').filter({ hasText: title }).click();
     await expect(page.locator('.geographicSelectionDetails')).toContainText(title);
     await expect(page.locator('[data-notification-id]')).toHaveCount(0);
@@ -555,11 +578,13 @@ test.describe('simplified main map', () => {
 
   test('only the selected notification produces a pin and trail, including outside the current results', async ({ page }) => {
     const records = ['first-occurrence', 'second-occurrence'].map((id, index) => ({ id, type: 'pipelines.tracking', title: id, priority: 'high',
-      createdAt: new Date(Date.UTC(2026, 9, 14, 12 - index)).toISOString(),
+      createdAt: new Date(Date.now() - (index + 1) * 60000).toISOString(),
       payload: { priority: 'high', composition_id: 'geographic-first', lifecycle: 'close', trail: [{ x: index + 3, z: 3 }, { x: index + 6, z: 6 }] } }));
     await page.route('**/api/notifications/stream', route => route.fulfill({ body: '', contentType: 'text/event-stream' }));
     await page.route(/\/api\/notifications(?:\?.*)?$/, route => route.fulfill({ json: { notifications: new URL(route.request().url()).searchParams.get('query') ? [] : records, next_cursor: null } }));
     await openMap(page);
+    await expect(page.locator('[data-notification-id]')).toHaveCount(0);
+    await page.locator('.notificationCard').filter({ hasText: records[0].title }).click();
     await expect(page.locator('[data-notification-id]')).toHaveCount(1);
     await expect(page.locator('[data-notification-id]')).toHaveAttribute('data-notification-id', records[0].id);
     await page.locator('.notificationCard').filter({ hasText: records[1].title }).click();
@@ -583,7 +608,7 @@ test.describe('simplified main map', () => {
     await expect(page.getByRole('button', { name: 'First switch', exact: true })).toBeVisible();
   });
 
-  test('an off-centre initial area fits a rotated map, independently of the auto-selected occurrence', async ({ page, request }) => {
+  test('an off-centre initial area fits a rotated map, until the user selects an occurrence', async ({ page, request }) => {
     const composition = await (await request.get(`${backend}/api/composition`)).json();
     composition.meta.initial_view_area_id = "floor";
     const floor = composition.elements.find(element => element.id === "floor");
@@ -600,7 +625,7 @@ test.describe('simplified main map', () => {
       const x = canvas.geographicTestVertices?.map(point => point.x) ?? [];
       return x.length ? Math.max(...x) - Math.min(...x) : 0;
     });
-    await expect(layer.locator("[data-notification-id]")).toHaveCount(1);
+    await expect(layer.locator("[data-notification-id]")).toHaveCount(0);
     await expect(control).toHaveText("Show all");
     await expect.poll(width).toBeGreaterThan(130);
     const initialWidth = await width();
@@ -616,8 +641,7 @@ test.describe('simplified main map', () => {
     await expect.poll(width).toBeCloseTo(initialWidth, 0);
 
     await page.getByRole("button", { name: "Open notifications", exact: true }).click();
-    await page.getByRole("button", { name: "Expand occurrence list" }).click();
-    await page.locator(".notificationCard.isActive").click();
+    await page.locator(".notificationCard").first().click();
     await expect(layer.locator("[data-notification-id]")).toBeInViewport();
     await expect(control).toHaveText("Return to initial area");
     await control.click();
@@ -626,6 +650,39 @@ test.describe('simplified main map', () => {
     await expect(layer.locator("[data-notification-id]")).toBeInViewport();
     expect((await (await request.get(`${backend}/api/composition`)).json()).meta).toEqual(composition.meta);
     expect(commands).toHaveLength(0);
+  });
+
+  test('a slow detail response cannot replace a newer live position', async ({ page, request }) => {
+    const update = trail => request.post(`${backend}/api/__geographic_fixture/notification`, { data: { trail } });
+    const initial = await update([{}]);
+    expect(initial.ok()).toBe(true);
+    const { id } = await initial.json();
+    const hold = deferred(), snapshot = deferred();
+    const detail = `**/api/notifications/${id}`;
+    await page.route(detail, async route => {
+      const response = await route.fetch();
+      snapshot.resolve(await response.json());
+      await hold.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await openMap(page);
+    const pin = page.locator('[data-notification-id]');
+    const response = page.waitForResponse(detail);
+    try {
+      await page.locator('.notificationCard').filter({ hasText: 'Synthetic detection' }).click();
+      expect((await snapshot.promise).payload.trail).toEqual([{}]);
+      await expect(pin).toHaveCount(0);
+      expect((await update([{ x: 5, z: 3 }, { x: 6, z: 4 }])).ok()).toBe(true);
+      await expect(pin).toHaveAttribute('data-notification-id', id);
+    } finally {
+      hold.resolve();
+    }
+    await (await response).finished();
+    // Force a new projection after the stale HTTP response has been consumed.
+    await zoomOut(page);
+    await expect(page.getByRole('button', { name: 'Recenter', exact: true })).toBeVisible();
+    await expect(pin).toHaveAttribute('data-notification-id', id);
+    await expect(pin).toBeInViewport();
   });
 
   for (const action of ['wait', 'wait without area', 'zoom', 'show all', 'switch space']) test(`late occurrence position after an explicit selection and ${action}`, async ({ page, request }) => {
@@ -643,7 +700,7 @@ test.describe('simplified main map', () => {
     const pin = page.locator('[data-notification-id]');
     const frame = page.getByRole('button', { name: 'Frame occurrence', exact: true });
     const control = page.locator('.geographicRecenter');
-    await page.locator('.notificationCard.isActive').click();
+    await page.locator('.notificationCard').first().click();
     if (withoutArea) await expect(control).toHaveCount(0);
     else await expect(control).toHaveText('Show all');
     await expect(pin).toHaveCount(0);
@@ -680,6 +737,7 @@ test.describe('simplified main map', () => {
 
   test('recenter appears after manual movement and realtime updates preserve the view', async ({ page, request }) => {
     await openMap(page);
+    await page.locator('.notificationCard').first().click();
     const map = page.locator('.geographicLeaflet');
     const recenter = page.getByRole('button', { name: 'Recenter', exact: true });
     await expect(recenter).toHaveCount(0);

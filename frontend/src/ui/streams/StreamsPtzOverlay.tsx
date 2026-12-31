@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -17,6 +17,7 @@ import { Icon } from "../Icon";
 type Props = {
   open: boolean;
   transmissionId: string;
+  cameraId?: string | null;
   label: string;
   onClose: () => void;
 };
@@ -31,6 +32,39 @@ const DEFAULT_ZOOM_SPEED = 0.65;
 const PRESET_MATCH_PAN_TILT_EPS = 0.02;
 const PRESET_MATCH_ZOOM_EPS = 0.03;
 
+// Closing a tile unmounts its overlay. A pending or rejected stop must still
+// interlock all variants of the same camera when the user opens it again.
+type StopState = { phase: "stopping" | "failed"; repeat: boolean };
+const stops = new Map<string, StopState>();
+const stopListeners = new Set<() => void>();
+function subscribeStops(listener: () => void) {
+  stopListeners.add(listener);
+  return () => { stopListeners.delete(listener); };
+}
+
+async function requestStop(stopKey: string, transmission: string, axes: { pan_tilt: boolean; zoom: boolean }) {
+  const current = stops.get(stopKey);
+  if (current?.phase === "stopping") {
+    // An explicit Stop during a pending request must still cover both axes.
+    current.repeat = true;
+    return;
+  }
+  const state: StopState = { phase: "stopping", repeat: false };
+  stops.set(stopKey, state);
+  stopListeners.forEach(listener => listener());
+  do {
+    state.repeat = false;
+    const acknowledged = await stopStreamingTransmissionCamera(transmission, axes)
+      .then(response => response?.ok === true, () => false);
+    if (!state.repeat) {
+      if (acknowledged) stops.delete(stopKey);
+      else state.phase = "failed";
+    }
+    axes = { pan_tilt: true, zoom: true };
+  } while (state.repeat);
+  stopListeners.forEach(listener => listener());
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
@@ -39,6 +73,12 @@ function getFullscreenElement(): Element | null {
   if (typeof document === "undefined") return null;
   const anyDoc = document as any;
   return anyDoc.fullscreenElement || anyDoc.webkitFullscreenElement || anyDoc.mozFullScreenElement || anyDoc.msFullscreenElement || null;
+}
+
+function resolvePortalRoot(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const fullscreen = getFullscreenElement();
+  return fullscreen instanceof HTMLElement ? fullscreen : document.body;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -96,11 +136,11 @@ function pickMatchingPresetToken(
   return token;
 }
 
-export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Props): React.ReactElement | null {
+export function StreamsPtzOverlay({ open, cameraId, transmissionId, label, onClose }: Props): React.ReactElement | null {
   const { t } = i18n.useI18n();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastTransmissionIdRef = useRef<string>("");
-  const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
+  const [portalRoot, setPortalRoot] = useState(resolvePortalRoot);
 
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -129,7 +169,8 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
   const moveHeldRef = useRef(false);
   const moveTimerRef = useRef<number | null>(null);
   const moveInFlightRef = useRef(false);
-  const stopInFlightRef = useRef(false);
+  const stopKey = cameraId?.trim() ? `camera:${cameraId.trim()}` : `transmission:${transmissionId.trim()}`;
+  const stopPhase = useSyncExternalStore(subscribeStops, () => stops.get(stopKey)?.phase);
   const statusRefreshTimerRef = useRef<number | null>(null);
   const statusRefreshInFlightRef = useRef(false);
   const statusRefreshAbortControllerRef = useRef<AbortController | null>(null);
@@ -137,7 +178,14 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
   const ptzEnabledRef = useRef(false);
 
   const ptzEnabled = open && Boolean(transmissionId.trim());
-  ptzEnabledRef.current = ptzEnabled;
+  useLayoutEffect(() => {
+    ptzEnabledRef.current = ptzEnabled;
+    return () => {
+      ptzEnabledRef.current = false;
+      if (statusRefreshTimerRef.current !== null) window.clearTimeout(statusRefreshTimerRef.current);
+      statusRefreshAbortControllerRef.current?.abort();
+    };
+  }, [ptzEnabled, transmissionId]);
 
   useEffect(() => {
     presetsRef.current = presets;
@@ -146,14 +194,7 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
   useEffect(() => {
     if (typeof document === "undefined") return;
 
-    const resolveRoot = (): HTMLElement => {
-      const fs = getFullscreenElement();
-      if (fs && fs instanceof HTMLElement) return fs;
-      return document.body;
-    };
-
-    const update = () => setPortalRoot(resolveRoot());
-    update();
+    const update = () => setPortalRoot(resolvePortalRoot());
 
     document.addEventListener("fullscreenchange", update);
     // Safari legacy.
@@ -216,8 +257,7 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
       force ||
       moveHeldRef.current ||
       moveVectorRef.current !== null ||
-      moveTimerRef.current !== null ||
-      activeMoveId !== null;
+      moveTimerRef.current !== null;
 
     const vec = moveVectorRef.current;
     const inferredPanTilt = Boolean(vec && (Math.abs(vec.pan) > 1e-6 || Math.abs(vec.tilt) > 1e-6));
@@ -236,16 +276,7 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
     if (!panTiltToStop && !zoomToStop) return;
     const tid = lastTransmissionIdRef.current || transmissionId.trim();
     if (!tid) return;
-    if (stopInFlightRef.current) return;
-    stopInFlightRef.current = true;
-    try {
-      await stopStreamingTransmissionCamera(tid, { pan_tilt: panTiltToStop, zoom: zoomToStop });
-    } catch (error) {
-      // Avoid spamming errors for a best-effort stop.
-      if (force) setCommandError((prev) => prev || asErrorMessage(error));
-    } finally {
-      stopInFlightRef.current = false;
-    }
+    await requestStop(stopKey, tid, { pan_tilt: panTiltToStop, zoom: zoomToStop });
 
     // After a stop, refresh status once (debounced) to keep preset selection accurate.
     scheduleStatusRefresh(350);
@@ -254,7 +285,7 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
   const sendMove = async (): Promise<void> => {
     if (!ptzEnabled) return;
     const tid = transmissionId.trim();
-    if (!tid) return;
+    if (!tid || stops.has(stopKey) || document.visibilityState !== "visible") return;
     const vec = moveVectorRef.current;
     if (!vec || !moveHeldRef.current) return;
     if (moveInFlightRef.current) return;
@@ -277,15 +308,19 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
     }
   };
 
-  const startMove = (vec: MoveVector, moveId: string | null): void => {
-    if (!ptzEnabled) return;
+  const startMove = (vec: MoveVector, moveId: string, pulse = false): void => {
+    if (!ptzEnabled || document.visibilityState !== "visible" || stops.has(stopKey)) return;
+    if (moveHeldRef.current || moveInFlightRef.current || commandBusy) return;
     // Manual moves put the camera in a custom position, so do not keep a preset selected.
     setSelectedPresetToken("");
     setActiveMoveId(moveId);
     moveHeldRef.current = true;
     moveVectorRef.current = vec;
     void sendMove();
-    if (moveTimerRef.current === null) {
+    if (pulse) {
+      // A keyboard/assistive click has no pointer-up to stop the motor.
+      moveTimerRef.current = window.setTimeout(() => void stopMove(), 150);
+    } else if (moveTimerRef.current === null) {
       moveTimerRef.current = window.setInterval(() => {
         if (!moveHeldRef.current || !moveVectorRef.current) return;
         void sendMove();
@@ -368,12 +403,13 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
     void stopMove();
   }, [open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!ptzEnabled) return;
       if (event.defaultPrevented) return;
+      if (!(event.target instanceof Node) || !rootRef.current?.contains(event.target)) return;
       if (isEditableTarget(event.target)) return;
 
       if (event.key === "Escape") {
@@ -394,11 +430,15 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
     };
 
     const onKeyUp = (event: KeyboardEvent) => {
-      if (!ptzEnabled) return;
+      if (!ptzEnabled || !moveHeldRef.current) return;
       const key = event.key;
       if (key !== "ArrowUp" && key !== "ArrowDown" && key !== "ArrowLeft" && key !== "ArrowRight") return;
       event.preventDefault();
       void stopMove();
+    };
+
+    const onOutsideClick = (event: MouseEvent) => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) onClose();
     };
 
     const onWindowBlur = () => {
@@ -409,18 +449,22 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
       if (document.visibilityState !== "visible") void stopMove();
     };
 
+    window.addEventListener("click", onOutsideClick, true);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("pagehide", onWindowBlur);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      window.removeEventListener("click", onOutsideClick, true);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("pagehide", onWindowBlur);
       document.removeEventListener("visibilitychange", onVisibility);
       void stopMove();
     };
-  }, [open, onClose, ptzEnabled, transmissionId]);
+  }, [open, onClose, ptzEnabled, transmissionId, commandBusy, stopKey]);
 
   if (!open) return null;
 
@@ -430,7 +474,7 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
   const handlePresetChange = async (token: string) => {
     const next = String(token || "").trim();
     setSelectedPresetToken(next);
-    if (!ptzEnabled || !next) return;
+    if (!ptzEnabled || !next || document.visibilityState !== "visible" || commandBusy || stops.has(stopKey) || moveHeldRef.current) return;
 
     setCommandBusy(true);
     setCommandError(null);
@@ -509,8 +553,15 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
   };
 
   const makeMoveHandlers = (vec: MoveVector, moveId: string) => ({
+    "aria-disabled": Boolean(stopPhase || commandBusy),
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (event.detail === 0) startMove(vec, moveId, true);
+    },
+    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+    },
     onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
-      if (!ptzEnabled) return;
+      if (!ptzEnabled || !event.isPrimary || event.button !== 0 || stopPhase || commandBusy) return;
       event.preventDefault();
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -635,7 +686,7 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
           <select
             className="input streamsPtzSelect"
             value={selectedPresetToken}
-            disabled={presetsLoading || commandBusy || presetOptions.length === 0}
+            disabled={presetsLoading || commandBusy || !!stopPhase || !!activeMoveId || presetOptions.length === 0}
             onChange={(event) => void handlePresetChange(event.target.value)}
           >
             {presetOptions.length > 0 ? (
@@ -683,8 +734,10 @@ export function StreamsPtzOverlay({ open, transmissionId, label, onClose }: Prop
           </div>
 
           <div className="streamsPtzMeta">
-            {statusLoading ? t("core.ui.streams.ptz.status_loading", {}, "Loading camera status…") : null}
-            {!statusLoading && (presetsError || statusError || commandError) ? (
+            {stopPhase === "stopping" && <span role="status">{t("core.ui.streams.ptz.stopping")}</span>}
+            {stopPhase === "failed" && <span className="streamsPtzError" role="alert">{t("core.ui.streams.ptz.stop_failed")}</span>}
+            {!stopPhase && statusLoading ? t("core.ui.streams.ptz.status_loading", {}, "Loading camera status…") : null}
+            {!stopPhase && !statusLoading && (presetsError || statusError || commandError) ? (
               <span className="streamsPtzError">{presetsError || statusError || commandError}</span>
             ) : null}
           </div>

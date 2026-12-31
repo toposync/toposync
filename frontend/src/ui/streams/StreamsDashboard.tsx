@@ -1,9 +1,11 @@
 import { StreamingSetupNotice } from "./StreamingSetupNotice";
 import { StreamingAvailabilityBoundary } from "./StreamingAvailability";
 import { playbackEndpointIdentity } from './playbackEndpointIdentity';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type Hls from "hls.js";
 import type { LiveViewFrame } from "@toposync/plugin-api";
+import { notificationStreams } from "./notificationStreams";
+import "./notificationStreams.css";
 import { createPresentedFrameEpoch, usePresentedFrame } from "./usePresentedFrame";
 import { PipelineInspectionPanel } from "./PipelineInspectionPanel";
 
@@ -42,6 +44,8 @@ type GridMode = "2x2" | "3x3";
 export type StreamsDashboardContext = StreamingCameraLiveContext;
 
 type Props = {
+  notificationPending?: boolean;
+  notificationCameraSources?: ReadonlyMap<string, ReadonlySet<string>>;
   videoSetup?: { label: string; open: () => void };
   sourceId?: string;
   controls?: boolean;
@@ -55,6 +59,7 @@ type Props = {
 };
 
 type TilePlaybackStatus = "idle" | "loading" | "playing" | "error" | "unsupported";
+type PlaybackFailure = { message: string; attempts: number; retryAt: number | null };
 type TileHealthTone = "muted" | "warn" | "error";
 type TilePlaybackTransport = "none" | "mse" | "webrtc" | "hls" | "jsmpeg";
 type StreamProtocol = "hls" | "rtsp" | "webrtc" | "mse" | "jsmpeg";
@@ -114,6 +119,7 @@ const QUALITY_PREFERENCE_STORAGE_KEY = "toposync.streams.quality_preference.v1";
 const TRANSPORT_PREFERENCE_STORAGE_KEY = "toposync.streams.transport_preference.v1";
 const LIVE_VARIANT_OVERRIDE_STORAGE_KEY = "toposync.streams.live_variant_override.v1";
 const TRANSMISSIONS_REFRESH_MS = 15000;
+const PLAYBACK_RETRY_DELAYS_MS = [2000, 5000, 15000];
 const RETRY_BASE_MS = 900;
 const RETRY_MAX_MS = 8000;
 const WEBRTC_SIGNAL_TIMEOUT_MS = 5000;
@@ -3924,22 +3930,42 @@ export function StreamTilePlayer({
 }
 
 export function StreamsDashboard(props: Props): React.ReactElement {
-  return <StreamingAvailabilityBoundary><AvailableStreamsDashboard {...props} /></StreamingAvailabilityBoundary>;
+  const { t } = i18n.useI18n();
+  // An unresolved alert or one without a camera must unmount the players, but not lose the grid page.
+  const [gridPageIndex, setGridPageIndex] = useState(0);
+  const gridScrollPositions = useRef(new Map<string, number>());
+  if (props.notificationPending) {
+    return <div className="viewportRoot mainViewportLoadingRoot" role="status">{t("core.ui.loading")}</div>;
+  }
+  if (props.notificationCameraSources?.size === 0) {
+    return <div className="viewportRoot streamsRoot isNoticeFocused">
+      <div className="main2dCenterHint"><div className="card"><div role="status" className="cardBody">
+        {t("core.ui.streams.focus.no_camera")}
+      </div></div></div>
+    </div>;
+  }
+  return <StreamingAvailabilityBoundary>
+    <AvailableStreamsDashboard {...props} gridPageIndex={gridPageIndex} setGridPageIndex={setGridPageIndex}
+      gridScrollPositions={gridScrollPositions.current} />
+  </StreamingAvailabilityBoundary>;
 }
 
 function AvailableStreamsDashboard({
   videoSetup,
-  sourceId, controls = true, onFrame,
+  notificationCameraSources: sources, sourceId, controls = true, onFrame,
   uiVisible,
   isActive,
   embedded = false,
   cameraId,
   liveViewId,
   defaultContext,
-}: Props): React.ReactElement {
+  gridPageIndex,
+  setGridPageIndex,
+  gridScrollPositions,
+}: Props & { gridPageIndex: number; setGridPageIndex: (page: number) => void; gridScrollPositions: Map<string, number> }): React.ReactElement {
   const { t } = i18n.useI18n();
   const [gridMode, setGridMode] = useState<GridMode>(() => (embedded ? "2x2" : readGridMode()));
-  const [pageIndex, setPageIndex] = useState(0);
+  const [alertPage, setAlertPage] = useState<{ sources: Props["notificationCameraSources"]; index: number } | null>(null);
 
   const [liveViews, setLiveViews] = useState<StreamingCameraLiveView[]>([]);
   const [loading, setLoading] = useState(true);
@@ -3947,7 +3973,7 @@ function AvailableStreamsDashboard({
 
   const [playbackByKey, setPlaybackByKey] = useState<Record<string, StreamingCameraLiveViewPlaybackResponse>>({});
   const [playbackLoadingByKey, setPlaybackLoadingByKey] = useState<Record<string, boolean>>({});
-  const [playbackErrorByKey, setPlaybackErrorByKey] = useState<Record<string, string>>({});
+  const [playbackErrorByKey, setPlaybackErrorByKey] = useState<Record<string, PlaybackFailure>>({});
   const [runtimeHealthByTransmissionId, setRuntimeHealthByTransmissionId] = useState<Record<string, StreamingRuntimeTransmissionHealth>>({});
   const [runtimeHealthError, setRuntimeHealthError] = useState<string | null>(null);
   const [qualityPreferenceByTransmissionId, setQualityPreferenceByTransmissionId] = useState<
@@ -3959,9 +3985,13 @@ function AvailableStreamsDashboard({
   const [storedVariantOverrides, setVariantOverrideByLiveViewId] = useState<Record<string, string>>(
     () => readLiveVariantOverrideByLiveViewId(),
   );
-  const variantOverrideByLiveViewId = useMemo(() => sourceId ? Object.fromEntries(liveViews.map(view =>
-    [view.id, view.variants.find(variant => variant.enabled !== false && variant.camera_source_id === sourceId)?.id ?? ""])) : storedVariantOverrides,
-    [sourceId, liveViews, storedVariantOverrides]);
+  const focus = useMemo(() => sources ? notificationStreams(sources, liveViews, embedded) : null, [sources, liveViews, embedded]);
+  const variantOverrideByLiveViewId = useMemo(() => {
+    if (focus) return focus.variants;
+    if (!sourceId) return storedVariantOverrides;
+    return Object.fromEntries(liveViews.map(view =>
+      [view.id, view.variants.find(variant => variant.enabled !== false && variant.camera_source_id === sourceId)?.id ?? ""]));
+  }, [focus, sourceId, liveViews, storedVariantOverrides]);
   const [savingVariantDefaultByLiveViewId, setSavingVariantDefaultByLiveViewId] = useState<Record<string, boolean>>({});
   const [displayContextByLiveViewId, setDisplayContextByLiveViewId] = useState<Record<string, StreamingCameraLiveContext>>({});
   const mountedRef = useRef(true);
@@ -3973,6 +4003,7 @@ function AvailableStreamsDashboard({
     if (typeof document === "undefined") return true;
     return document.visibilityState === "visible";
   });
+  const playersActive = isActive && tabVisible && !error;
 
   useEffect(() => {
     if (embedded || typeof window === "undefined") return;
@@ -4003,13 +4034,13 @@ function AvailableStreamsDashboard({
 
   useEffect(() => {
     // A camera-specific preview must not overwrite dashboard preferences.
-    if (sourceId || typeof window === "undefined") return;
+    if (focus || sourceId || typeof window === "undefined") return;
     try {
       localStorage.setItem(LIVE_VARIANT_OVERRIDE_STORAGE_KEY, JSON.stringify(variantOverrideByLiveViewId));
     } catch {
       // ignore
     }
-  }, [sourceId, variantOverrideByLiveViewId]);
+  }, [focus, sourceId, variantOverrideByLiveViewId]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -4065,6 +4096,7 @@ function AvailableStreamsDashboard({
   }, [tabVisible, isActive]);
 
   const enabledLiveViews = useMemo(() => {
+    if (focus) return focus.views;
     const normalizedCameraId = String(cameraId || "").trim();
     const normalizedLiveViewId = String(liveViewId || "").trim();
     return liveViews.filter((item) => {
@@ -4074,9 +4106,9 @@ function AvailableStreamsDashboard({
       if (sourceId && !item.variants.some(variant => variant.enabled !== false && variant.camera_source_id === sourceId)) return false;
       return true;
     });
-  }, [cameraId, liveViewId, liveViews, sourceId]);
+  }, [focus, cameraId, liveViewId, liveViews, sourceId]);
 
-  const pageSize = embedded ? 1 : gridMode === "3x3" ? 9 : 4;
+  const pageSize = embedded ? 1 : !focus && gridMode === "3x3" ? 9 : 4;
   const pageCount = Math.max(1, Math.ceil(enabledLiveViews.length / pageSize));
   const basePlaybackContext: StreamingCameraLiveContext = embedded ? defaultContext ?? "large" : "thumbnail";
   const contextForLiveView = useCallback(
@@ -4110,9 +4142,18 @@ function AvailableStreamsDashboard({
     [],
   );
 
-  useEffect(() => {
-    setPageIndex((previous) => Math.min(previous, Math.max(0, pageCount - 1)));
-  }, [pageCount]);
+  const requestedPage = sources ? (alertPage?.sources === sources ? alertPage.index : 0) : gridPageIndex;
+  const pageIndex = Math.min(requestedPage, pageCount - 1);
+  const setPageIndex = (index: number) => {
+    if (sources) setAlertPage({ sources, index });
+    else setGridPageIndex(index);
+  };
+  // Keep alert scrolling separate, including alerts that temporarily unmount this dashboard.
+  const scrollPositions = useMemo(() => sources ? new Map<string, number>() : gridScrollPositions, [sources, gridScrollPositions]);
+  const scrollKey = `${gridMode}:${pageIndex}`;
+  const restoreScrollPosition = useCallback((grid: HTMLDivElement | null) => {
+    if (grid) grid.scrollTop = scrollPositions.get(scrollKey) ?? 0;
+  }, [scrollPositions, scrollKey]);
 
   const currentPageItems = useMemo(() => {
     const start = pageIndex * pageSize;
@@ -4140,10 +4181,11 @@ function AvailableStreamsDashboard({
       variantId: string | null;
       signal?: AbortSignal;
       throwOnError?: boolean;
+      manual?: boolean;
     }): Promise<StreamingCameraLiveViewPlaybackResponse | null> => {
       const externalSignal = params.signal;
       const throwOnError = Boolean(params.throwOnError);
-      if (externalSignal?.aborted) {
+      if (externalSignal?.aborted || document.visibilityState !== "visible") {
         if (throwOnError) throw createAbortError();
         return null;
       }
@@ -4171,15 +4213,18 @@ function AvailableStreamsDashboard({
         });
         return payload;
       } catch (loadError) {
-        if (isAbortError(loadError)) {
+        if (controller.signal.aborted || isAbortError(loadError)) {
           if (throwOnError) throw loadError;
           return null;
         }
         if (mountedRef.current) {
-          setPlaybackErrorByKey((previous) => ({
-            ...previous,
-            [params.playbackKey]: asErrorMessage(loadError),
-          }));
+          const failedAt = Date.now();
+          setPlaybackErrorByKey((previous) => {
+            const attempts = params.manual ? 1 : (previous[params.playbackKey]?.attempts ?? 0) + 1;
+            const delay = PLAYBACK_RETRY_DELAYS_MS[attempts - 1];
+            const retryAt = delay === undefined ? null : failedAt + delay;
+            return { ...previous, [params.playbackKey]: { message: asErrorMessage(loadError), attempts, retryAt } };
+          });
         }
         if (throwOnError) throw loadError;
         return null;
@@ -4196,33 +4241,43 @@ function AvailableStreamsDashboard({
     [],
   );
 
-  useEffect(() => {
-    const visibleKeys = tabVisible ? new Set(currentPagePlaybackKeys) : new Set<string>();
+  useLayoutEffect(() => {
+    const visibleKeys = new Set(playersActive ? currentPagePlaybackKeys : []);
     for (const [playbackKey, controller] of playbackRequestControllersRef.current.entries()) {
       if (visibleKeys.has(playbackKey)) continue;
       controller.abort();
     }
-  }, [currentPagePlaybackKeys, tabVisible]);
+    // A new visit may try a failed source immediately. Catalog polls keep the existing budget.
+    setPlaybackErrorByKey(previous => {
+      if (Object.keys(previous).every(key => visibleKeys.has(key))) return previous;
+      return Object.fromEntries(Object.entries(previous).filter(([key]) => visibleKeys.has(key)));
+    });
+  }, [currentPagePlaybackKeys, playersActive]);
 
   useEffect(() => {
+    if (!playersActive) return;
+    const timers: number[] = [];
     for (const liveView of currentPageItems) {
       const liveViewId = String(liveView.id || "").trim();
       if (!liveViewId) continue;
       const playbackContext = contextForLiveView(liveViewId);
       const variantId = variantOverrideByLiveViewId[liveViewId] ?? null;
       const playbackKey = playbackKeyFor(liveViewId, playbackContext, variantId);
-      if (playbackByKey[playbackKey]) continue;
+      const failure = playbackErrorByKey[playbackKey];
+      if (failure?.retryAt === null || (!failure && playbackByKey[playbackKey])) continue;
       if (playbackLoadingByKey[playbackKey]) continue;
       if (playbackRequestControllersRef.current.has(playbackKey)) continue;
 
-      void refreshPlaybackForKey({
-        liveViewId,
-        playbackKey,
-        context: playbackContext,
-        variantId,
-      });
+      const load = () => {
+        if (playbackRequestControllersRef.current.has(playbackKey)) return;
+        void refreshPlaybackForKey({ liveViewId, playbackKey, context: playbackContext, variantId });
+      };
+      const delay = failure?.retryAt ? failure.retryAt - Date.now() : 0;
+      if (delay > 0) timers.push(window.setTimeout(load, delay));
+      else load();
     }
-  }, [contextForLiveView, currentPageItems, playbackByKey, playbackLoadingByKey, refreshPlaybackForKey, variantOverrideByLiveViewId]);
+    return () => timers.forEach(timer => window.clearTimeout(timer));
+  }, [playersActive, contextForLiveView, currentPageItems, playbackByKey, playbackErrorByKey, playbackLoadingByKey, refreshPlaybackForKey, variantOverrideByLiveViewId]);
 
   const currentPageTransmissionIds = useMemo(
     () =>
@@ -4233,11 +4288,12 @@ function AvailableStreamsDashboard({
   );
 
   useEffect(() => {
-    if (!tabVisible || currentPagePlaybackKeys.length === 0) return;
+    if (!playersActive || currentPagePlaybackKeys.length === 0) return;
 
     const renewSignedUrls = () => {
       const nowUnix = Date.now() / 1000;
       for (const playbackKey of currentPagePlaybackKeys) {
+        if (playbackErrorByKey[playbackKey]) continue;
         const playback = playbackByKey[playbackKey];
         const liveViewId = String(playback?.live_view?.id || playbackKey.split(":")[0] || "").trim();
         const urls = playback?.urls;
@@ -4264,10 +4320,10 @@ function AvailableStreamsDashboard({
     renewSignedUrls();
     const interval = window.setInterval(renewSignedUrls, 10_000);
     return () => window.clearInterval(interval);
-  }, [basePlaybackContext, currentPagePlaybackKeys, playbackByKey, refreshPlaybackForKey, tabVisible]);
+  }, [basePlaybackContext, currentPagePlaybackKeys, playbackByKey, playbackErrorByKey, refreshPlaybackForKey, playersActive]);
 
   useEffect(() => {
-    if (!tabVisible || currentPageTransmissionIds.length === 0) {
+    if (!playersActive || currentPageTransmissionIds.length === 0) {
       return;
     }
 
@@ -4306,23 +4362,33 @@ function AvailableStreamsDashboard({
       runtimeHealthRequestRef.current?.abort();
       window.clearInterval(intervalId);
     };
-  }, [currentPageTransmissionIds, tabVisible]);
+  }, [currentPageTransmissionIds, playersActive]);
 
   const pageTiles = useMemo(() => {
     const out: Array<StreamingCameraLiveView | null> = [...currentPageItems];
-    while (out.length < pageSize) out.push(null);
+    while (!focus && out.length < pageSize) out.push(null);
     return out;
-  }, [currentPageItems, pageSize]);
+  }, [currentPageItems, focus, pageSize]);
 
   const canGoPrev = pageIndex > 0;
   const canGoNext = pageIndex < pageCount - 1;
-  const playersActive = isActive && tabVisible;
-  const [ptzOverlay, setPtzOverlay] = useState<{ transmissionId: string; label: string } | null>(null);
+  const [ptzOverlay, setPtzOverlay] = useState<{ liveViewId: string; transmissionId: string; label: string } | null>(null);
   const closePtzOverlay = useCallback(() => setPtzOverlay(null), []);
+  // The portal and its global key bindings may only control a currently visible, unfocused tile.
+  const activePtz = ptzOverlay && playersActive && controls && !focus &&
+    currentPageItems.some((view, index) => {
+      if (view.id !== ptzOverlay.liveViewId || !view.defaults?.ptz_variant_id) return false;
+      const transmission = playbackByKey[currentPagePlaybackKeys[index]]?.transmission;
+      return transmission?.id === ptzOverlay.transmissionId && transmission.camera_controls?.enabled;
+    }) ? ptzOverlay : null;
+  useLayoutEffect(() => {
+    if (ptzOverlay && !activePtz) closePtzOverlay();
+  }, [ptzOverlay, activePtz, closePtzOverlay]);
+  const rootClass = ["viewportRoot", "streamsRoot", embedded && "isEmbedded", focus && "isNoticeFocused"].filter(Boolean).join(" ");
 
   if (loading) {
     return (
-      <div className="viewportRoot streamsRoot">
+      <div className={rootClass}>
         <div className="main2dCenterHint">
           <div className="card">
             <div className="cardBody">{t("core.ui.loading", {}, "Loading...")}</div>
@@ -4333,8 +4399,8 @@ function AvailableStreamsDashboard({
   }
 
   return (
-    <div className={["viewportRoot", "streamsRoot", embedded ? "isEmbedded" : ""].filter(Boolean).join(" ")}>
-      {!embedded && <StreamingSetupNotice />}
+    <div className={rootClass}>
+      {!embedded && !focus && <StreamingSetupNotice />}
       {error ? (
         <div className="main2dCenterHint">
           <div className="card">
@@ -4348,10 +4414,10 @@ function AvailableStreamsDashboard({
       {!error && enabledLiveViews.length === 0 ? (
         <div className="main2dCenterHint">
           <div className="card">
-            <div className="cardBody">
-              {t("core.ui.camera_live.empty_title")}
+            <div className="cardBody" role="status">
+              {t(focus ? "core.ui.streams.focus.unavailable" : "core.ui.camera_live.empty_title")}
             </div>
-            {videoSetup && <button className="chipButton" type="button" onClick={videoSetup.open}>
+            {!focus && videoSetup && <button className="chipButton" type="button" onClick={videoSetup.open}>
               {videoSetup.label}
             </button>}
           </div>
@@ -4359,7 +4425,9 @@ function AvailableStreamsDashboard({
       ) : null}
 
       {!error && enabledLiveViews.length > 0 ? (
-        <div className={["streamsGrid", embedded ? "is1x1" : gridMode === "3x3" ? "is3x3" : "is2x2"].join(" ")}>
+        <div className={["streamsGrid", focus ? "isFocused" : embedded ? "is1x1" : gridMode === "3x3" ? "is3x3" : "is2x2"].join(" ")}
+          ref={restoreScrollPosition}
+          onScroll={event => scrollPositions.set(scrollKey, event.currentTarget.scrollTop)}>
           {pageTiles.map((liveView, slotIndex) => {
             if (!liveView) {
               return <div key={`slot-empty-${slotIndex}`} className="streamsTile streamsTileEmpty" />;
@@ -4370,6 +4438,11 @@ function AvailableStreamsDashboard({
             const variantOverrideId = String(variantOverrideByLiveViewId[liveViewId] || "").trim();
             const playbackKey = playbackKeyFor(liveViewId, playbackContext, variantOverrideId);
             const playback = playbackByKey[playbackKey] ?? null;
+            const requestedSource = focus && liveView.variants.find(item => item.id === variantOverrideId)?.camera_source_id;
+            if (focus && playback && (playback.camera_id !== liveView.camera_id ||
+              (requestedSource && playback.camera_source_id !== requestedSource))) {
+              return <div key={liveViewId} className="streamsTile" role="status">{t("core.ui.streams.focus.unavailable")}</div>;
+            }
             const transmission = playback?.transmission ?? null;
             const transmissionId = String(transmission?.id || "").trim();
             const qualityPreference = qualityPreferenceByTransmissionId[liveViewId] ?? "auto";
@@ -4390,8 +4463,9 @@ function AvailableStreamsDashboard({
               qualityProfileId: desiredQualityProfileId,
             }) : null;
             const webrtcOutput = transmission ? selectOutputByProtocol(transmission, urls, "webrtc") : null;
-            const urlError = playbackErrorByKey[playbackKey];
+            const urlError = playbackErrorByKey[playbackKey]?.message;
             const urlLoading = Boolean(playbackLoadingByKey[playbackKey]);
+            const showRetry = Boolean(playbackErrorByKey[playbackKey] && (controls || focus));
             const runtimeHealth = transmissionId ? runtimeHealthByTransmissionId[transmissionId] : undefined;
             const webrtcUrl = webrtcOutput?.url ?? null;
             const mseUrl = mseOutput?.url ?? null;
@@ -4409,7 +4483,7 @@ function AvailableStreamsDashboard({
                   (transportPreference === "auto" && jsmpegUrl),
               );
             const ptzEnabled = Boolean(transmission?.camera_controls?.enabled && liveView.defaults?.ptz_variant_id);
-            const lowLatencyRequested = ptzOverlay?.transmissionId === transmissionId && transportPreference === "auto";
+            const lowLatencyRequested = activePtz?.transmissionId === transmissionId && transportPreference === "auto";
             const runtimeHint = buildRuntimeHealthHint(runtimeHealth, t, {
               suppressRecoveredClientTransportErrors: transportPreference !== "webrtc",
             });
@@ -4497,9 +4571,9 @@ function AvailableStreamsDashboard({
             }
 
             return (
-              <div key={liveViewId} className="streamsTile">
+              <div key={focus ? playbackKey : liveViewId} className={focus && showRetry && !playback ? "streamsTile isUnavailable" : "streamsTile"}>
                 <StreamTilePlayer
-                  controls={controls}
+                  controls={controls && !focus}
                   onFrame={onFrame ? frame => onFrame(frame ? { ...frame, cameraId: playback?.camera_id, sourceId: playback?.camera_source_id, opticalSourceSize: playback?.optical_source_resolution ?? undefined } : null) : undefined}
                   transmissionId={transmissionId}
                   outputId={webrtcOutput?.outputId ?? hlsOutput?.outputId ?? null}
@@ -4511,8 +4585,8 @@ function AvailableStreamsDashboard({
                   label={transmissionName}
                   urls={urls}
                   playbackPlan={playback?.playback_plan ?? null}
-                  overlayVisible={uiVisible && controls}
-                  sourceHint={sourceHint}
+                  overlayVisible={uiVisible && controls && !focus}
+                  sourceHint={showRetry ? null : sourceHint}
                   sourceHintTone={sourceHintTone}
                   mseUrl={mseUrl}
                   jsmpegUrl={jsmpegUrl}
@@ -4524,8 +4598,8 @@ function AvailableStreamsDashboard({
                   stillUrl={stillUrl}
                   runtimeHealth={runtimeHealth}
                   active={tileActive}
-                  inspectionActive={playersActive}
-                  ptzEnabled={ptzEnabled && controls}
+                  inspectionActive={playersActive && !focus}
+                  ptzEnabled={ptzEnabled && controls && !focus}
                   lowLatencyRequested={lowLatencyRequested}
                   qualityPreference={qualityPreference}
                   transportPreference={transportPreference}
@@ -4571,7 +4645,7 @@ function AvailableStreamsDashboard({
                     });
                   }}
                   onOpenPtz={() => {
-                    if (transmissionId) setPtzOverlay({ transmissionId, label: transmissionName });
+                    if (transmissionId) setPtzOverlay({ liveViewId, transmissionId, label: transmissionName });
                   }}
                   onDisplayContextChange={(context) => {
                     setDisplayContextByLiveViewId((previous) => {
@@ -4587,21 +4661,39 @@ function AvailableStreamsDashboard({
                     });
                   }}
                 />
+                {showRetry && <div className="streamsPlaybackRetry">
+                  <span role="status" title={urlError}>
+                    {t(urlLoading ? "core.ui.streams.hint.loading_url" : "core.ui.streams.health.camera_source_error")}
+                  </span>
+                  <button type="button" className="chipButton" disabled={urlLoading || !playersActive}
+                    aria-label={`${t("core.actions.retry")} · ${transmissionName}`}
+                    onClick={() => void refreshPlaybackForKey({
+                      liveViewId, playbackKey, context: playbackContext, variantId: variantOverrideId, manual: true,
+                    })}>
+                    <Icon name="rotate-right" />{t("core.actions.retry")}
+                  </button>
+                </div>}
+                {focus && <div className="streamsFocusedLabel">
+                  <strong>{t("core.ui.notifications.live")}</strong>
+                  <span>{transmissionName}</span>
+                </div>}
               </div>
             );
           })}
         </div>
       ) : null}
 
-      <StreamsPtzOverlay
-        open={ptzOverlay !== null}
-        transmissionId={ptzOverlay?.transmissionId ?? ""}
-        label={ptzOverlay?.label ?? ""}
+      {activePtz && <StreamsPtzOverlay
+        key={activePtz.transmissionId}
+        open
+        cameraId={currentPageItems.find(item => item.id === activePtz.liveViewId)?.camera_id}
+        transmissionId={activePtz.transmissionId}
+        label={activePtz.label}
         onClose={closePtzOverlay}
-      />
+      />}
 
-      {!embedded ? <div className={["streamsHud", uiVisible ? "isVisible" : "isHidden"].join(" ")}>
-        <div className="streamsHudGroup">
+      {!embedded && (!focus || pageCount > 1) ? <div className={["streamsHud", uiVisible ? "isVisible" : "isHidden"].join(" ")}>
+        {!focus && <div className="streamsHudGroup">
           {controls ? <PipelineInspectionPanel enabled={isActive} /> : null}
           <button
             type="button"
@@ -4625,13 +4717,13 @@ function AvailableStreamsDashboard({
           >
             3x3
           </button>
-        </div>
+        </div>}
 
         <div className="streamsHudGroup streamsHudPager">
           <button
             type="button"
             className="iconButton streamsHudNavButton"
-            onClick={() => setPageIndex((previous) => Math.max(0, previous - 1))}
+            onClick={() => setPageIndex(pageIndex - 1)}
             disabled={!canGoPrev}
             aria-label={t("core.ui.streams.prev_page", {}, "Previous page")}
           >
@@ -4643,7 +4735,7 @@ function AvailableStreamsDashboard({
           <button
             type="button"
             className="iconButton streamsHudNavButton"
-            onClick={() => setPageIndex((previous) => Math.min(pageCount - 1, previous + 1))}
+            onClick={() => setPageIndex(pageIndex + 1)}
             disabled={!canGoNext}
             aria-label={t("core.ui.streams.next_page", {}, "Next page")}
           >

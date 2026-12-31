@@ -1,9 +1,10 @@
 import { useEffect, useState, type RefObject } from "react";
 import * as THREE from "three";
-import { requestJson, resolveToposyncUrl, type CompositionElement, type ElementType } from "@toposync/plugin-api";
+import { requestJson, resolveToposyncUrl, type CompositionElement, type ElementType, type RenderViewContext } from "@toposync/plugin-api";
 import { createPanoramaProjector } from "../../../cameras/ui/src/elements/panoramaProjection";
 import type { CameraPanoramaJob, CameraSourcePanoramaArtifact } from "../../../cameras/ui/src/types";
 import { readAreaClipElementId, readAreaPolygon } from "./areaClip";
+import { matchesNotificationSource } from "./candidates";
 import { applyClipToProjectionMesh } from "./projection";
 import type { ProjectionMeshData, WorldPoint } from "./types";
 
@@ -45,6 +46,7 @@ export type PanoramaProjectionIssue = { elementId: string; name: string; message
 export function usePanoramaGroundLayer(
   sceneRef: RefObject<THREE.Scene | null>, elements: CompositionElement[],
   elementTypes: Record<string, ElementType>, requestRender: () => void,
+  notificationCameraSources?: RenderViewContext["notificationCameraSources"],
 ): { ready: number; loading: boolean; issues: PanoramaProjectionIssue[] } {
   const [state, setState] = useState({ ready: 0, loading: false, issues: [] as PanoramaProjectionIssue[] });
   useEffect(() => {
@@ -57,14 +59,15 @@ export function usePanoramaGroundLayer(
     const dispose: Array<() => void> = [];
     const mapped = elements.flatMap(element => {
       const pointer = element.props?.panorama_mapping as Record<string, unknown> | null;
+      const cameraId = String(element.props?.camera_id || "");
       return pointer?.status === "ready" && typeof pointer.job_id === "string"
         && typeof pointer.revision === "number" && Number.isInteger(pointer.revision)
         && typeof pointer.source_id === "string"
-        ? [{ element, pointer: { job_id: pointer.job_id, revision: pointer.revision, source_id: pointer.source_id } }] : [];
+        && matchesNotificationSource(notificationCameraSources, cameraId, pointer.source_id)
+        ? [{ element, cameraId, pointer: { job_id: pointer.job_id, revision: pointer.revision, source_id: pointer.source_id } }] : [];
     });
     setState({ ready: 0, loading: mapped.length > 0, issues: [] });
-    void Promise.allSettled(mapped.map(async ({ element, pointer }) => {
-      const cameraId = String(element.props.camera_id || "");
+    void Promise.allSettled(mapped.map(async ({ element, cameraId, pointer }) => {
       const job = await requestJson<CameraPanoramaJob>(`/api/cameras/cameras/${encodeURIComponent(cameraId)}/panorama/${encodeURIComponent(pointer.job_id)}`, { signal: controller.signal });
       if (!job.active || job.id !== pointer.job_id || job.revision !== pointer.revision || job.source_id !== pointer.source_id
         || !job.source_panorama?.compatible || !job.panorama_url || !job.coverage_url || job.solution?.quality.status !== "ready") {
@@ -152,6 +155,6 @@ export function usePanoramaGroundLayer(
       requestRender();
     });
     return () => { controller.abort(); scene.remove(group); dispose.forEach(cleanup => cleanup()); requestRender(); };
-  }, [sceneRef, elements, elementTypes, requestRender]);
+  }, [sceneRef, elements, elementTypes, requestRender, notificationCameraSources]);
   return state;
 }

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { fetchToposync, resolveToposyncUrl } from '@toposync/plugin-api';
-import type { HostI18n, LiveViewFrame, NavigableViewportController, NavigableViewportState, ToposyncHost } from '@toposync/plugin-api';
+import type { HostI18n, LiveViewFrame, NavigableViewportController, NavigableViewportState, RenderViewContext, ToposyncHost } from '@toposync/plugin-api';
 import { createPanoramaVideoRenderer, createSessionPanoramaBackground, stationaryPhotoPair, sameRegisteredView, frameStillSharesRegisteredView, type RegisteredPhotoObservation, type VideoGeometry } from './panoramaVideo';
 import { AutomationPauseControl } from './AutomationPauseControl';
 import { FloatingVideoPanel } from './FloatingVideoPanel';
@@ -43,7 +43,7 @@ type Catalog = {
     loading: boolean;
     error: string;
 };
-let catalog: Catalog = { choices: [], selected: '', loading: false, error: '' };
+let catalog: Catalog = { choices: [], selected: '', loading: true, error: '' };
 let catalogRequest: Promise<void> | null = null;
 const catalogListeners = new Set<() => void>();
 function selectableChoices(choices: Choice[]): Choice[] {
@@ -57,6 +57,16 @@ function selectableChoices(choices: Choice[]): Choice[] {
     }
     return [...byCamera.values()].sort((left, right) => left.camera_name.localeCompare(right.camera_name));
 }
+function alertChoice(choices: Choice[], origins: NonNullable<RenderViewContext['notificationCameraSources']>): Choice | undefined {
+    // Filter before grouping. Two sources of the same camera may each have their own panorama.
+    for (const [camera, sources] of origins) {
+        const [choice] = selectableChoices(choices.filter(item => item.camera_id === camera &&
+            (!sources.size || sources.has(item.source_id))));
+        if (!choice) continue;
+        if (!sources.size) return choice;
+        return { ...choice, secondary_sources: choice.secondary_sources?.filter(source => sources.has(source.id)) };
+    }
+}
 function publishCatalog(next: Catalog) {
     catalog = next;
     catalogListeners.forEach(listener => listener());
@@ -68,7 +78,7 @@ function selectedArtifact(choices: Choice[]): string {
         ?? selectable[0]?.artifact.id
         ?? '';
 }
-async function loadCatalog(force = false): Promise<void> {
+async function loadCatalog({ force = false, rememberSelection = true } = {}): Promise<void> {
     if (catalogRequest && !force)
         return catalogRequest;
     publishCatalog({ ...catalog, loading: true, error: '' });
@@ -79,7 +89,7 @@ async function loadCatalog(force = false): Promise<void> {
             ? catalog.selected
             : selectedArtifact(choices);
         publishCatalog({ choices, selected, loading: false, error: '' });
-        if (selected)
+        if (rememberSelection && selected)
             localStorage.setItem('toposync.livePanorama.reference', selected);
     }).catch(error => publishCatalog({ ...catalog, loading: false, error: String(error.message) })).finally(() => {
         catalogRequest = null;
@@ -92,16 +102,16 @@ function chooseArtifact(id: string) {
     localStorage.setItem('toposync.livePanorama.reference', id);
     publishCatalog({ ...catalog, selected: id, error: '' });
 }
-function useCatalog(): Catalog {
+function useCatalog({ enabled = true, rememberSelection = true } = {}): Catalog {
     const value = useSyncExternalStore(
         listener => { catalogListeners.add(listener); return () => catalogListeners.delete(listener); },
         () => catalog,
         () => catalog,
     );
-    useEffect(() => { void loadCatalog(); }, []);
+    useEffect(() => { if (enabled) void loadCatalog({ rememberSelection }); }, [enabled, rememberSelection]);
     return value;
 }
-type ClickTarget = { x: number; y: number; marker: { x: number; y: number }; queuedAt: number; point_id?: string; point_revision?: number };
+type ClickTarget = { x: number; y: number; marker: { x: number; y: number }; point_id?: string; point_revision?: number };
 type State = {
     can_control?: boolean;
     session_id: string;
@@ -129,28 +139,50 @@ function signature(image: CanvasImageSource, canvas: HTMLCanvasElement): Uint8Cl
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     return context.getImageData(0, 0, canvas.width, canvas.height).data;
 }
-export function LivePanoramaView({ host }: {
+function usePanoramaChoice(origins: RenderViewContext['notificationCameraSources']) {
+    const { choices, selected, loading, error } = useCatalog({ enabled: origins?.size !== 0, rememberSelection: !origins });
+    const choice = origins ? alertChoice(choices, origins) : choices.find(item => item.artifact.id === selected);
+    return { choice, loading, error };
+}
+
+export function LivePanoramaView({ host, notificationCameraSources }: {
     host: ToposyncHost;
+    notificationCameraSources?: RenderViewContext['notificationCameraSources'];
 }): React.ReactElement {
     const { t } = host.i18n.useI18n();
-    const { choices, selected, error } = useCatalog();
-    const refreshReferences = useCallback(() => { void loadCatalog(true); }, []);
-    const choice = choices.find(item => item.artifact.id === selected);
+    const noCamera = notificationCameraSources?.size === 0;
+    const rememberSelection = !notificationCameraSources;
+    const { choice, loading, error } = usePanoramaChoice(notificationCameraSources);
+    const refreshReferences = useCallback(() => { void loadCatalog({ force: true, rememberSelection }); }, [rememberSelection]);
+    const emptyLabel = noCamera ? 'core.ui.streams.focus.no_camera'
+        : loading ? 'ext.cameras.live_panorama.loading_cameras'
+        : notificationCameraSources ? 'core.ui.streams.focus.unavailable'
+        : 'ext.cameras.live_panorama.choose_compatible';
     return <section className="livePanorama" aria-label={t('ext.cameras.live_panorama.title')}>
     <style>{livePanoramaStyles}</style>
-    {error && <p className="livePanoramaEmpty" role="alert">{t(`ext.cameras.live_panorama.reason.${error}`, {}, error)}</p>}
-    {choice && !choice.reason ? <LiveSession key={`${choice.camera_id}:${choice.source_id}:${choice.artifact.id}:${choice.artifact.revision}:${choice.artifact.crop_revision}`} host={host} choice={choice} refreshReferences={refreshReferences}/> : <p className="livePanoramaEmpty">{t('ext.cameras.live_panorama.choose_compatible')}</p>}
+    {!noCamera && error && <p className="livePanoramaEmpty" role="alert">{t(`ext.cameras.live_panorama.reason.${error}`, {}, error)}</p>}
+    {choice && !choice.reason ? <LiveSession readOnly={!!notificationCameraSources} key={`${rememberSelection}:${choice.camera_id}:${choice.source_id}:${choice.artifact.id}:${choice.artifact.revision}:${choice.artifact.crop_revision}`} host={host} choice={choice} refreshReferences={refreshReferences}/> : <p className="livePanoramaEmpty" role="status">{t(emptyLabel)}</p>}
   </section>;
 }
 
-export function LivePanoramaSelectorTrigger({ open, i18n }: { open: () => void; i18n: HostI18n }): React.ReactElement {
+export function LivePanoramaSelectorTrigger({ open, i18n, notificationCameraSources }: {
+    open: () => void;
+    i18n: HostI18n;
+    notificationCameraSources?: RenderViewContext['notificationCameraSources'];
+}): React.ReactElement | null {
     const { t } = i18n.useI18n();
-    const { choices, selected, loading } = useCatalog();
-    const choice = choices.find(item => item.artifact.id === selected);
+    const { choice, loading } = usePanoramaChoice(notificationCameraSources);
+    if (notificationCameraSources && !choice) return null;
     const label = choice?.camera_name ?? (loading ? t('ext.cameras.live_panorama.loading_cameras') : t('ext.cameras.live_panorama.select_camera'));
-    return <><button className="chipButton mainSelectorButton" type="button" aria-label={t('ext.cameras.live_panorama.camera_label', { name: label })} title={t('ext.cameras.live_panorama.camera_label', { name: label })} onClick={open}>
-      <span className="mainSelectorButtonText">{label}</span>
-    </button>{choice && <AutomationPauseControl key={choice.camera_id} cameraId={choice.camera_id} i18n={i18n} />}</>;
+    const title = t('ext.cameras.live_panorama.camera_label', { name: label });
+    return <>
+      {notificationCameraSources
+        ? <span className="mainSelectorButton" title={title}><strong className="mainSelectorButtonText">{label}</strong></span>
+        : <button className="chipButton mainSelectorButton" type="button" aria-label={title} title={title} onClick={open}>
+            <span className="mainSelectorButtonText">{label}</span>
+          </button>}
+      {choice && !notificationCameraSources && <AutomationPauseControl key={choice.camera_id} cameraId={choice.camera_id} i18n={i18n} />}
+    </>;
 }
 
 export function LivePanoramaSelectorContent({ close, i18n }: { close: () => void; i18n: HostI18n }): React.ReactElement {
@@ -174,7 +206,8 @@ export function LivePanoramaSelectorContent({ close, i18n }: { close: () => void
       })}
     </div>;
 }
-function LiveSession({ host, choice, refreshReferences }: {
+function LiveSession({ host, choice, readOnly, refreshReferences }: {
+    readOnly: boolean;
     host: ToposyncHost;
     choice: Choice;
     refreshReferences: () => void;
@@ -182,6 +215,11 @@ function LiveSession({ host, choice, refreshReferences }: {
     const { t, locale } = host.i18n.useI18n();
     const initialVisibility = typeof document === 'undefined' || document.visibilityState === 'visible';
     const [state, setState] = useState<State | null>(null), [error, setError] = useState(''), [aligned, setAligned] = useState(false), [connected, setConnected] = useState(false), [externalMoving, setExternalMoving] = useState(false), [visible, setVisible] = useState(initialVisibility), [telephotoMinimized, setTelephotoMinimized] = useState(false);
+    const [controlling, setControlling] = useState(false);
+    const [showDetails, setShowDetails] = useState(false);
+    const detailsButton = useRef<HTMLButtonElement>(null);
+    const canControl = !readOnly && visible && state?.can_control === true && !state.blocked;
+    const armed = controlling && canControl;
     const [view, setView] = useState<NavigableViewportState | null>(null);
     const [points, setPoints] = useState<PanoramaPresetPoint[]>([]);
     const [pointsMessage, setPointsMessage] = useState('shortcuts_loading');
@@ -206,7 +244,7 @@ function LiveSession({ host, choice, refreshReferences }: {
         epoch: string;
         verifiedAt: number;
     } | null>(null);
-    const pendingTarget = useRef<ClickTarget | null>(null);
+    const pendingStop = useRef<Promise<void> | null>(null);
     const estimator = useRef(false), lastEstimate = useRef(0), lastFrame = useRef(0), epoch = useRef(''), externalMovingRef = useRef(false), visibleRef = useRef(initialVisibility), hiddenAt = useRef(0);
     const localizationMisses = useRef(0);
     const observationGeneration = useRef(0);
@@ -223,7 +261,7 @@ function LiveSession({ host, choice, refreshReferences }: {
             navigation.current?.centerOn(marker);
             return marker;
         },
-        authorized: choice.kind === 'active' && state?.can_control === true && !choice.artifact.stale,
+        authorized: armed && choice.kind === 'active' && !choice.artifact.stale,
         stationary: Boolean(visible && connected && !state?.moving && !state?.blocked && !externalMoving && !telephotoMinimized),
     });
     const destination = trial.open ? trial.marker : marker;
@@ -247,10 +285,10 @@ function LiveSession({ host, choice, refreshReferences }: {
             // sequence cancels local targets and becomes the next click's base.
             sequence.current = next.sequence;
             observationGeneration.current += 1;
-            pendingTarget.current = null;
             setMarker(null);
             clear();
         }
+        if (next.can_control !== true || next.blocked) setControlling(false);
         stateRef.current = next;
         setState(next);
         if (next.moving || next.blocked)
@@ -258,8 +296,8 @@ function LiveSession({ host, choice, refreshReferences }: {
     }
     useEffect(() => {
         alive.current = true;
+        setControlling(false);
         observationGeneration.current += 1;
-        pendingTarget.current = null;
         stateRef.current = null;
         setState(null);
         setPoints([]);
@@ -300,24 +338,32 @@ function LiveSession({ host, choice, refreshReferences }: {
                 setConnected(false);
                 clear();
             }
-            if (pendingTarget.current && performance.now() - pendingTarget.current.queuedAt > 3000) {
-                pendingTarget.current = null;
-                setMarker(null);
-                setError('target_expired');
-            }
         }, 250);
-        return () => { disposed = true; alive.current = false; session.current = ''; pendingTarget.current = null; clearInterval(interval); controller.abort(); registration.current = null; renderer.current?.clear(); if (identifier)
-            void api(`/sessions/${identifier}`, 'DELETE').catch(() => { }); };
+        return () => {
+            disposed = true;
+            alive.current = false;
+            if (stateRef.current?.moving && stateRef.current.phase !== 'stopping') stop();
+            session.current = '';
+            clearInterval(interval);
+            controller.abort();
+            registration.current = null;
+            renderer.current?.clear();
+            // Keep the old identifier until its final stop has reached the server.
+            if (identifier) void Promise.resolve(pendingStop.current)
+                .then(() => api(`/sessions/${identifier}`, 'DELETE')).catch(() => {});
+            pendingStop.current = null;
+        };
     }, [restart]);
     useEffect(() => {
-        const change = () => {
-            const next = document.visibilityState === 'visible';
+        const change = (event: Event) => {
+            const next = event.type !== 'pagehide' && document.visibilityState === 'visible';
+            if (visibleRef.current === next) return;
             observationGeneration.current += 1;
             visibleRef.current = next;
             setVisible(next);
             if (!next) {
+                setControlling(false);
                 hiddenAt.current = performance.now();
-                pendingTarget.current = null;
                 setMarker(null);
                 setConnected(false);
                 clear();
@@ -332,7 +378,13 @@ function LiveSession({ host, choice, refreshReferences }: {
             hiddenAt.current = 0;
         };
         document.addEventListener('visibilitychange', change);
-        return () => document.removeEventListener('visibilitychange', change);
+        window.addEventListener('pagehide', change);
+        window.addEventListener('pageshow', change);
+        return () => {
+            document.removeEventListener('visibilitychange', change);
+            window.removeEventListener('pagehide', change);
+            window.removeEventListener('pageshow', change);
+        };
     }, []);
     useEffect(() => {
         if (!visible)
@@ -364,7 +416,6 @@ function LiveSession({ host, choice, refreshReferences }: {
                 // controller epoch still invalidates any earlier registration.
                 if (epochChanged && !stateRef.current?.moving) {
                     observationGeneration.current += 1;
-                    pendingTarget.current = null;
                     setMarker(null);
                     clear();
                 }
@@ -374,7 +425,6 @@ function LiveSession({ host, choice, refreshReferences }: {
                     setExternalMoving(external);
                     clear();
                     if (external) {
-                        pendingTarget.current = null;
                         setMarker(null);
                         setError('external_motion');
                     }
@@ -504,10 +554,7 @@ function LiveSession({ host, choice, refreshReferences }: {
                 localizationMisses.current = 0;
                 registration.current = { geometry: { ...result.geometry, content_rect: rect }, signature: currentSignature, epoch: submitted.epoch, verifiedAt: performance.now() };
                 setError('');
-                const queued = pendingTarget.current;
-                if (queued && performance.now() - queued.queuedAt <= 3000)
-                    dispatchIntent(queued);
-                else if (photographGeneration === photoGeneration.current
+                if (photographGeneration === photoGeneration.current
                     && !result.moving && !result.blocked && !stateRef.current?.blocked
                     && result.observation_sequence === submitted.sequence && result.epoch === submitted.epoch
                     && typeof submitted.mediaTime === 'number' && frame.current
@@ -587,12 +634,14 @@ function LiveSession({ host, choice, refreshReferences }: {
         x: number;
         y: number;
     }, preset?: PanoramaPresetPoint, select?: (target: ClickTarget) => void) {
+        if (!armed || !visibleRef.current || document.visibilityState !== 'visible') return;
         const current = stateRef.current;
         if (!current) {
             setError('control_starting');
             return;
         }
-        if (current.can_control === false) {
+        if (current.phase === 'stopping') return;
+        if (current.can_control !== true) {
             setError('camera_control_permission_required');
             return;
         }
@@ -610,7 +659,7 @@ function LiveSession({ host, choice, refreshReferences }: {
             setError('outside_coverage');
             return;
         }
-        const target: ClickTarget = { x, y, marker: { x: point.x, y: point.y }, queuedAt: performance.now(),
+        const target: ClickTarget = { x, y, marker: { x: point.x, y: point.y },
             ...(preset ? { point_id: preset.id, point_revision: preset.revision } : {}) };
         if (select) {
             setError('');
@@ -623,7 +672,6 @@ function LiveSession({ host, choice, refreshReferences }: {
     function dispatchIntent(target: ClickTarget) {
         if (!session.current || !stateRef.current)
             return;
-        pendingTarget.current = null;
         setError('');
         setMarker(target.marker);
         clear();
@@ -643,10 +691,25 @@ function LiveSession({ host, choice, refreshReferences }: {
             setError(e.message);
         } });
     }
-    function stop() { pendingTarget.current = null; clear(); setMarker(null); if (stateRef.current) {
-        stateRef.current = { ...stateRef.current, phase: 'stopping' };
-        setState(stateRef.current);
-    } const next = ++sequence.current, identifier = session.current; void api(`/sessions/${identifier}/stop`, 'POST', { sequence: next }).then(accept).catch(e => { if (alive.current && session.current === identifier && sequence.current === next) setError(e.message); }); }
+    function stop() {
+        const identifier = session.current;
+        if (!identifier) return;
+        clear();
+        setMarker(null);
+        if (stateRef.current) {
+            stateRef.current = { ...stateRef.current, phase: 'stopping' };
+            setState(stateRef.current);
+        }
+        const next = ++sequence.current;
+        pendingStop.current = api(`/sessions/${identifier}/stop`, 'POST', { sequence: next }).then(accept).catch(e => {
+            if (alive.current && session.current === identifier && sequence.current === next) setError(e.message);
+        });
+    }
+    function leaveControl() {
+        setControlling(false);
+        setMarker(null);
+        if (stateRef.current?.moving && stateRef.current.phase !== 'stopping') stop();
+    }
     const phaseLabel = t(`ext.cameras.live_panorama.phase.${state?.phase ?? 'localizing'}`, {}, t('ext.cameras.live_panorama.phase.unlocalized'));
     const label = state?.moving ? phaseLabel : externalMoving ? t('ext.cameras.live_panorama.external_moving')
         : aligned ? t('ext.cameras.live_panorama.aligned')
@@ -672,26 +735,52 @@ function LiveSession({ host, choice, refreshReferences }: {
       {state?.moving ? <button className="iconButton iconButtonDanger livePanoramaStop" type="button" onClick={stop} aria-label={t('ext.cameras.live_panorama.stop')} title={t('ext.cameras.live_panorama.stop')}><i className="fa-solid fa-stop" aria-hidden="true" /></button> : null}
       {trial.trigger}
     </div>
-    {trial.panel}
+    {armed && trial.panel}
     <FloatingVideoPanel t={t} title={t('ext.cameras.live_panorama.current_video', { state: label })} hidden={aligned} initialLeft={16} initialWidth={360}>
       {host.ui.LiveViewPlayer ? <host.ui.LiveViewPlayer key={restart} cameraId={choice.camera_id} sourceId={choice.source_id} active={visible} controls={false} context="ptz" onFrame={onFrame} style={{ height: '100%' }}/> : null}
     </FloatingVideoPanel>
     {zoom && host.ui.LiveViewPlayer ? <FloatingVideoPanel t={t} title={t('ext.cameras.live_panorama.telephoto', { name: zoom.name })} initialLeft={396} minimizable onMinimizedChange={setTelephotoMinimized}>
       <host.ui.LiveViewPlayer key={restart} cameraId={choice.camera_id} sourceId={zoom.id} active={visible && !telephotoMinimized} controls={false} context="pip" style={{ height: '100%' }}/>
     </FloatingVideoPanel> : null}
-    {view && !trial.open && <PanoramaPresetMarkers t={t} points={points} width={width} height={height} center={view.center.x}
-      navigation={navigation.current} disabled={!state || state.blocked === true || state.can_control === false}
+    {view && armed && !trial.open && <PanoramaPresetMarkers t={t} points={points} width={width} height={height} center={view.center.x}
+      navigation={navigation.current} disabled={!state || state.blocked === true || state.phase === 'stopping' || state.can_control === false}
       onSelect={(point, position) => click(position, point)} onFocus={position => navigation.current?.centerOn(position)} />}
-    <div className="livePanoramaFooter">
-      <span>{choice.artifact.created_at ? t('ext.cameras.live_panorama.captured_at', { date: captureDate(choice.artifact.created_at, locale) }) : t('ext.cameras.live_panorama.captured')} · {choice.kind === 'candidate' ? t('ext.cameras.live_panorama.candidate') : t('ext.cameras.live_panorama.active')} · {t('ext.cameras.live_panorama.revision', { revision: choice.artifact.revision })}</span>
-      {pointsMessage && <span>{t(`ext.cameras.live_panorama.reason.${pointsMessage}`, {}, pointsMessage)}</span>}
-      {backgroundError && <span>{t(`ext.cameras.live_panorama.reason.${backgroundError}`, {}, backgroundError)}</span>}
-      {backgroundUpdatedAt && <>
-        <span title={t('ext.cameras.live_panorama.historical_help')}>{t('ext.cameras.live_panorama.background_updated', { time: backgroundUpdatedAt.toLocaleTimeString(locale) })}</span>
-        <button className="chipButton" type="button" onClick={() => { background.current?.clear(); photoGeneration.current += 1; photoCandidate.current = null; lastPhotoAt.current = performance.now(); setBackgroundUpdatedAt(null); }}>{t('ext.cameras.live_panorama.restore_background')}</button>
-      </>}
+    <div className="livePanoramaFooter" onKeyDown={event => {
+        if (showDetails && event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            setShowDetails(false);
+            detailsButton.current?.focus();
+        }
+    }}>
+      {readOnly ? <span className="livePanoramaReadOnly">{t('ext.cameras.live_panorama.read_only')}</span>
+        : state?.can_control && <button type="button" className="chipButton livePanoramaControlMode"
+            aria-pressed={armed} disabled={!canControl}
+            onClick={() => armed ? leaveControl() : setControlling(true)}>
+            <i className={armed ? 'fa-solid fa-unlock' : 'fa-solid fa-lock'} aria-hidden="true" />
+            {t(armed ? 'ext.cameras.live_panorama.leave_control' : 'ext.cameras.live_panorama.control')}
+          </button>}
+      <button className="chipButton livePanoramaDetailsButton" ref={detailsButton} type="button"
+        aria-expanded={showDetails} aria-label={t('ext.cameras.live_panorama.details')} title={t('ext.cameras.live_panorama.details')}
+        onClick={() => setShowDetails(previous => !previous)}>
+        <i className="fa-solid fa-circle-info" aria-hidden="true" />
+      </button>
+      <div className="livePanoramaDetails">
+        <span>{choice.artifact.created_at ? t('ext.cameras.live_panorama.captured_at', { date: captureDate(choice.artifact.created_at, locale) }) : t('ext.cameras.live_panorama.captured')} · {choice.kind === 'candidate' ? t('ext.cameras.live_panorama.candidate') : t('ext.cameras.live_panorama.active')} · {t('ext.cameras.live_panorama.revision', { revision: choice.artifact.revision })}</span>
+        {pointsMessage && <span>{t(`ext.cameras.live_panorama.reason.${pointsMessage}`, {}, pointsMessage)}</span>}
+        {backgroundError && <span>{t(`ext.cameras.live_panorama.reason.${backgroundError}`, {}, backgroundError)}</span>}
+        {backgroundUpdatedAt && <>
+          <span title={t('ext.cameras.live_panorama.historical_help')}>{t('ext.cameras.live_panorama.background_updated', { time: backgroundUpdatedAt.toLocaleTimeString(locale) })}</span>
+          <button className="chipButton" type="button" onClick={() => { background.current?.clear(); photoGeneration.current += 1; photoCandidate.current = null; lastPhotoAt.current = performance.now(); setBackgroundUpdatedAt(null); }}>{t('ext.cameras.live_panorama.restore_background')}</button>
+        </>}
+      </div>
       {message && <span className="livePanoramaAlert" role="alert">{t(`ext.cameras.live_panorama.reason.${message}`, {}, message)}</span>}
-      <button className="chipButton livePanoramaReconnect" type="button" onClick={() => { setError(''); setState(null); stateRef.current = null; setRestart(value => value + 1); refreshReferences(); }}>{t('ext.cameras.live_panorama.reconnect')}</button>
+      <button className="chipButton livePanoramaReconnect" type="button"
+        aria-label={t('ext.cameras.live_panorama.reconnect')} title={t('ext.cameras.live_panorama.reconnect')}
+        onClick={() => { leaveControl(); setError(''); setState(null); stateRef.current = null; setRestart(value => value + 1); refreshReferences(); }}>
+        <i className="fa-solid fa-rotate-right" aria-hidden="true" />
+        <span>{t('ext.cameras.live_panorama.reconnect')}</span>
+      </button>
     </div>
   </div>;
 }

@@ -95,10 +95,13 @@ export function activate(host: ToposyncHost): void {
     icon: "video", order: 35,
     toolbarSelector: {
       title: { key: "ext.cameras.live_panorama.select_camera", fallback: "Selecionar câmera panorâmica" },
-      renderTrigger: ({ open }) => <LivePanoramaSelectorTrigger i18n={host.i18n} open={open} />,
+      supportsNotificationFocus: true,
+      renderTrigger: ({ open, notificationCameraSources }) => (
+        <LivePanoramaSelectorTrigger i18n={host.i18n} open={open} notificationCameraSources={notificationCameraSources} />
+      ),
       renderContent: ({ close }) => <LivePanoramaSelectorContent i18n={host.i18n} close={close} />,
     },
-    render: () => <LivePanoramaView host={host} />,
+    render: ({ notificationCameraSources }) => <LivePanoramaView host={host} notificationCameraSources={notificationCameraSources} />,
   });
   host.registerSettingsPanel({
     ...createCamerasSettingsPanel(host.ui),

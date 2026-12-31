@@ -6,12 +6,13 @@
     "moduleResolution": "Node",
     "noEmit": false,
     "outDir": ".test-dist",
-    "rootDir": "src",
+    "rootDir": ".",
     "types": []
   },
   "include": [
     "src/util/automatic.test.ts",
     "src/ui/automatic/messages.test.ts",
+    "src/ui/notifications/activity.test.ts",
     "src/ui/notifications/activityPlayback.test.ts",
     "src/ui/notifications/notificationFraming.test.ts",
     "src/ui/notifications/pipelinesNotifications.test.ts",

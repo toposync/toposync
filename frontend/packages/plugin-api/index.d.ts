@@ -427,6 +427,8 @@ export type ElementType = {
     elements: CompositionElement[];
     viewport: Viewport2DContext;
   }) => void;
+  /** Optional placement used as a capture source, never the position of a detected subject. */
+  getCaptureCameraId?: (element: CompositionElement) => string | undefined;
   getMain2DBounds?: (element: CompositionElement) => BoundsXZ | null;
   renderMain2DVector?: (args: {
     element: CompositionElement;
@@ -818,6 +820,10 @@ export type RenderViewContext = {
   viewSettings: ViewSettings;
   activeNotification?: Notification | null;
   activeNotificationRenderer?: NotificationRenderer | null;
+  /** Explicit camera origins for the selected alert. Omitted without a selection.
+   * An empty map has no confirmed cameras. An empty set means no specific source. */
+  notificationCameraSources?: ReadonlyMap<string, ReadonlySet<string>>;
+  onClearNotification?: () => void;
   onElementActivated?: (elementId: string, intent?: "click" | "dblclick" | "longpress") => void;
   onOpenImage?: (args: { url: string; title?: string; subtitle?: string }) => void;
 };
@@ -825,8 +831,13 @@ export type RenderViewContext = {
 export type RenderViewToolbarSelector = {
   /** Title used by the host-owned selection modal. */
   title: LocalizedString;
+  /** Opt in only if the toolbar targets the same sources as the focused view. */
+  supportsNotificationFocus?: boolean;
   /** Compact control rendered in the main toolbar, in place of the composition selector. */
-  renderTrigger: (ctx: { open: () => void }) => import("react").ReactNode;
+  renderTrigger: (ctx: {
+    open: () => void;
+    notificationCameraSources?: RenderViewContext["notificationCameraSources"];
+  }) => import("react").ReactNode;
   /** Contents rendered inside the host-owned modal. */
   renderContent: (ctx: { close: () => void }) => import("react").ReactNode;
 };

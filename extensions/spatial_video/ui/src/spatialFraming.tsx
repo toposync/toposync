@@ -2,14 +2,18 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { BoundsXZ, HostI18n, Notification2DPin } from "@toposync/plugin-api";
 
 type SpatialFrame = {
-  mode: "initial" | "all" | "manual" | "occurrence";
+  mode: "initial" | "all" | "manual" | "occurrence" | "control";
   bounds?: BoundsXZ;
 };
+
+export function pinTrails(pin: Notification2DPin) {
+  return pin.trails ?? (pin.trail ? [pin.trail] : []);
+}
 
 export function pinBounds(pin: Notification2DPin | null | undefined): BoundsXZ | null {
   if (!pin || !Number.isFinite(pin.x) || !Number.isFinite(pin.z)) return null;
   const bounds = { minX: pin.x, maxX: pin.x, minZ: pin.z, maxZ: pin.z };
-  for (const trail of pin.trails ?? (pin.trail ? [pin.trail] : [])) {
+  for (const trail of pinTrails(pin)) {
     for (const { x, z } of trail) {
       if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
       bounds.minX = Math.min(bounds.minX, x);
@@ -74,6 +78,15 @@ export function useSpatialFraming(
     }
   }, [compositionId, initial, notificationId, automaticNotificationId, occurrence, choose]);
 
+  const frameControl = useCallback((points: ReadonlyArray<{ x: number; z: number }>) => {
+    if (!points.length) return;
+    const x = points.map(point => point.x);
+    const z = points.map(point => point.z);
+    choose({ mode: "control", bounds: {
+      minX: Math.min(...x) - 0.8, maxX: Math.max(...x) + 0.8,
+      minZ: Math.min(...z) - 0.8, maxZ: Math.max(...z) + 0.8,
+    } });
+  }, [choose]);
   const showAll = initial && frame.mode === "initial";
   const controls = <>
     <button type="button" className="button viewportRecenter"
@@ -85,7 +98,7 @@ export function useSpatialFraming(
       {i18n.t("core.ui.notifications.frame_selection")}
     </button>}
   </>;
-  return { frame, frameRef, interact, controls };
+  return { frame, frameRef, interact, controls, frameControl, hasLocation: Boolean(occurrence) };
 }
 
 export function SpatialProjectionStatus({ count, i18n }: { count: number; i18n: HostI18n }) {

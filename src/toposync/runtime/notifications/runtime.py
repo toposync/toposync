@@ -57,6 +57,7 @@ def _to_public(rec: NotificationRecord) -> dict[str, Any]:
         "createdAt": _iso(rec.created_at),
         "updatedAt": _iso(rec.updated_at),
         "priority": rec.priority_bucket,
+        **({"seq": rec.seq, "viewed": rec.viewed} if rec.viewed is not None else {}),
         "payload": payload,
     }
 
@@ -426,6 +427,8 @@ class NotificationsRuntime:
         created_before: float | None = None,
         include_silent: bool = False,
         read_filter: ReadFilter | None = None,
+        viewer_id: str | None = None,
+        ongoing: bool = False,
         cancel_check: _CancelCheck | None = None,
     ) -> tuple[list[dict[str, Any]], int | None]:
         records, next_cursor = self.store.list(
@@ -440,6 +443,8 @@ class NotificationsRuntime:
             created_before=created_before,
             include_silent=include_silent,
             read_filter=read_filter,
+            viewer_id=viewer_id,
+            ongoing=ongoing,
             cancel_check=cancel_check,
         )
         if cancel_check is not None:
@@ -452,25 +457,32 @@ class NotificationsRuntime:
     async def count_summary(self, *, read_filter: ReadFilter | None = None, viewer_id: str = "") -> dict[str, Any]:
         return await asyncio.to_thread(self.count_summary_sync, read_filter=read_filter, viewer_id=viewer_id)
 
-    def count_summary_sync(self, *, read_filter: ReadFilter | None = None, viewer_id: str = "", cancel_check: _CancelCheck | None = None) -> dict[str, Any]:
-        total_by_priority = self.store.count_by_priority(cancel_check=cancel_check, read_filter=read_filter)
-        last_viewed_seq = self.store.last_viewed_seq(cancel_check=cancel_check, viewer_id=viewer_id)
-        unread_by_priority = self.store.count_by_priority(
-            after_seq=last_viewed_seq,
-            read_filter=read_filter,
-            cancel_check=cancel_check,
+    def count_summary_sync(
+        self,
+        *,
+        read_filter: ReadFilter | None = None,
+        viewer_id: str = "",
+        filters: dict[str, Any] | None = None,
+        include_through_seq: bool = False,
+        cancel_check: _CancelCheck | None = None,
+    ) -> dict[str, Any]:
+        counts = self.store.count_summary(
+            viewer_id=viewer_id, read_filter=read_filter, filters=filters or {}, cancel_check=cancel_check,
         )
-        if cancel_check is not None:
-            cancel_check()
-        return {
-            "total": sum(total_by_priority.values()),
-            "by_priority": total_by_priority,
-            "unread_total": sum(unread_by_priority.values()),
-            "unread_by_priority": unread_by_priority,
-        }
+        if not include_through_seq:
+            counts.pop("through_seq")
+            counts.pop("selection_revision")
+        return counts
 
     async def mark_all_viewed(self, *, read_filter: ReadFilter | None = None, viewer_id: str = "") -> dict[str, Any]:
-        await asyncio.to_thread(self.store.mark_all_viewed, viewer_id=viewer_id)
+        if read_filter is None:
+            await asyncio.to_thread(self.store.mark_all_viewed, viewer_id=viewer_id)
+        else:
+            # A global cursor would also consume other sources if a grant is expanded later.
+            await asyncio.to_thread(
+                self.store.mark_selection_viewed, viewer_id=viewer_id, read_filter=read_filter,
+                filters={}, through_seq=None,
+            )
         return await self.count_summary(read_filter=read_filter, viewer_id=viewer_id)
 
     async def get(self, notification_id: str, *, read_filter: ReadFilter | None = None) -> dict[str, Any] | None:

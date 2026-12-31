@@ -67,7 +67,7 @@ test('mounted session rejects a late photograph after movement and retains histo
    './livePanorama':liveHelpers
   }[name]);var exports={};`+compile('LivePanoramaView.tsx')+';window.Session=LiveSession;'});
   await page.evaluate(()=>{
-   window.server={session_id:'test',sequence:0,moving:false,blocked:false,phase:'aligned'};
+   window.server={session_id:'test',can_control:true,sequence:0,moving:false,blocked:false,phase:'aligned'};
    window.observations=[];window.requests=[];
    window.fetch=async(url,options={})=>{
     requests.push({url,method:options.method,body:options.body});
@@ -187,6 +187,7 @@ test('mounted session rejects a late photograph after movement and retains histo
    window.frameNumber=20;
    window.frameTimer=setInterval(()=>{send(++frameNumber);while(observations.length)observations.shift().resolve();},100);
   });
+  await page.getByRole('button',{name:'Controlar câmera'}).click();
   for(const response of ['releaseIntent','failIntent']){
    await page.waitForFunction(()=>document.querySelector('[data-aligned]').dataset.aligned==='true');
    await page.evaluate(()=>clickPanorama({x:270,y:128}));

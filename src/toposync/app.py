@@ -17,12 +17,15 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, TypeVar
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.responses import StreamingResponse
 from toposync.runtime.pipelines.access import accessible_pipelines, authorize_pipeline, validate_extension_resources
 from toposync.runtime.pipelines.inspection import PipelineInspectionStore
 from toposync.runtime.pipelines.capture_receipts import CaptureReceipts
+from toposync.runtime.pipelines.captures import (
+    CaptureLinks, CaptureMode, CaptureQuery, camera_sources, capture_page, parse_cursor,
+)
 from toposync.runtime.pipelines.editing import (
     PipelineEditRequest, PipelineRead, pipeline_revision, prepare_pipeline_duplicate, preserve_import_origin,
 )
@@ -58,8 +61,9 @@ from toposync.runtime.auth import (
     request_auth_context as _auth_context,
 )
 from toposync.runtime.device_store import DeviceStore
+from toposync.runtime.file_previews import FilePreviews, PreviewTooLarge, UnsupportedPreview
 from toposync.runtime.geographic import GeographicRateLimit, GeographicSearch, GeographicSearchRequest, map_configuration
-from toposync.runtime.notifications.time_query import resolve_history_time
+from toposync.runtime.notifications.history_request import HistoryRequest, history_request
 from toposync.runtime.event_bus import EventBus, EventOutcome
 from toposync.runtime.config_api import install_config_error_handler
 from toposync.runtime.composition_files import register_core_package_elements
@@ -93,6 +97,7 @@ from toposync.runtime.extension_management import (
 from toposync.runtime.notifications import NotificationsRuntime
 from toposync.runtime.notifications.access import NotificationAccess
 from toposync.runtime.notifications.activity_api import install_activity_routes
+from toposync.runtime.notifications.store import NotificationSelectionChanged
 from toposync.runtime.services import ServiceRegistry
 from toposync.runtime.processing_diagnostics import collect_processing_server_diagnostics
 from toposync.runtime.pipelines import (
@@ -823,6 +828,33 @@ class PipelineTelemetryImageMarker(BaseModel):
     tracking_id: str | None = None
 
 
+class PipelineCapture(PipelineTelemetryImageMarker):
+    camera_id: str | None = None
+    camera_name: str | None = None
+    camera_inferred: bool = False
+    notification_id: str | None = None
+    world: dict[str, Any] | None = None
+    group_id: str
+
+
+class PipelineCaptureGroup(BaseModel):
+    id: str
+    count: int
+    markers: list[PipelineCapture]
+
+
+class PipelineCapturePage(BaseModel):
+    total: int
+    group_count: int
+    matched_notifications: bool = False
+    markers: list[PipelineCapture]
+    groups: list[PipelineCaptureGroup]
+    bins: list[int]
+    earliest_ts: float | None
+    partial: bool
+    next_cursor: str | None
+
+
 class PipelineTelemetryImageMarkersResponse(BaseModel):
     pipeline_name: str
     markers: list[PipelineTelemetryImageMarker] = Field(default_factory=list)
@@ -887,10 +919,12 @@ class AuthUserPublic(BaseModel):
 
 class EditorAccess(BaseModel):
     composition: bool
+    pipelines_read: bool
     settings_panels: list[str]
 
 
 class AuthStatusResponse(BaseModel):
+    server_time: float
     editor_access: EditorAccess | None = None
     suspended_activities: bool = False
     desktop_channel: Literal["preview"] | None = None
@@ -1949,6 +1983,7 @@ def create_app() -> FastAPI:
         if principal is not None:
             editor_access = EditorAccess(
                 composition=allowed(request, "core:compositions:write"),
+                pipelines_read=allowed(request, "core:pipelines:read"),
                 settings_panels=[
                     item["id"] for item in request.app.state.extensions.public_extensions()
                     if allowed(request, "core:settings:read") and allowed(
@@ -1957,6 +1992,7 @@ def create_app() -> FastAPI:
                 ],
             )
         return AuthStatusResponse(
+            server_time=time.time(),
             editor_access=editor_access,
             suspended_activities=bool(
                 principal and principal.role == "owner"
@@ -3854,9 +3890,13 @@ def create_app() -> FastAPI:
         pipeline_name: list[str] | None = Query(default=None),
         aggregation: str = Query(default="max"),
         window_seconds: int | None = Query(default=None, ge=1, le=30 * 24 * 60 * 60),
+        created_after: float | None = Query(default=None, ge=0, lt=1e12),
+        created_before: float | None = Query(default=None, gt=0, lt=1e12),
         point_limit: int = Query(default=720, ge=50, le=5000),
     ) -> PipelinesTelemetryNumericOverviewResponse:
         _require(request, action="core:pipelines:read")
+        if created_after is not None and created_before is not None and created_before <= created_after:
+            raise HTTPException(422, "Time interval must have positive duration")
         aggregation_name = _normalize_telemetry_aggregation(aggregation)
         metric_ids: list[str] = []
         for item in metric_id or DEFAULT_PIPELINES_TELEMETRY_METRICS:
@@ -3884,6 +3924,8 @@ def create_app() -> FastAPI:
                     pipeline_names=(pipeline_names or None),
                     max_points=int(point_limit),
                     window_seconds=(int(window_seconds) if window_seconds is not None else None),
+                    created_after=created_after,
+                    created_before=created_before,
                     cancel_check=check_cancelled,
                 )
                 if snapshot is None:
@@ -3903,6 +3945,101 @@ def create_app() -> FastAPI:
             request,
             build_response,
             limiter=request.app.state.pipeline_telemetry_read_limiters["aggregate_numeric"],
+        )
+
+    capture_links = CaptureLinks()
+
+    @app.get("/api/pipelines/telemetry/all/captures", response_model=PipelineCapturePage)
+    async def get_pipeline_captures(
+        request: Request,
+        response: Response,
+        mode: CaptureMode = "items",
+        created_after: float | None = Query(default=None, ge=0, lt=1e12),
+        created_before: float | None = Query(default=None, gt=0, lt=1e12),
+        pipeline_name: list[str] | None = Query(default=None),
+        camera_id: list[str] | None = Query(default=None),
+        linked_only: bool = False,
+        match_notifications: bool = False,
+        priority: list[str] | None = Query(default=None),
+        notification_type: list[str] | None = Query(default=None, alias="type"),
+        notification_query: str | None = Query(default=None, alias="query"),
+        data_filter: str | None = Query(default=None, max_length=8192),
+        notification_id: str | None = Query(default=None, min_length=1, max_length=256),
+        include_inferred: bool = False,
+        group_id: list[str] | None = Query(default=None),
+        cursor: str | None = Query(default=None, max_length=8192),
+        limit: int = Query(default=60, ge=1, le=200),
+        bins: int = Query(default=64, ge=1, le=512),
+    ) -> PipelineCapturePage:
+        _require(request, action="core:pipelines:read")
+        response.headers["Cache-Control"] = "private, no-store"
+        if created_after is not None and created_before is not None and created_before <= created_after:
+            raise HTTPException(422, "Time interval must have positive duration")
+        if mode == "bins" and created_before is None and notification_id is None:
+            raise HTTPException(422, "Time bins require an end time")
+        if match_notifications and mode == "bins":
+            raise HTTPException(422, "Notification filters are unavailable for time bins")
+        if group_id and (len(group_id) > 64 or any(not re.fullmatch(r"[neiwcs][0-9a-f]{32}", g) for g in group_id)):
+            raise HTTPException(422, "Invalid capture group")
+        try:
+            key = parse_cursor(cursor)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        query = CaptureQuery(
+            mode=mode, after=created_after, before=created_before, pipeline_names=frozenset(pipeline_name or []),
+            camera_ids=frozenset(camera_id or []), group_ids=frozenset(group_id or []), linked_only=linked_only,
+            notification_id=notification_id, bins=bins, limit=limit, cursor=key,
+        )
+        context = _auth_context(request)
+        unrestricted = bool(context.principal.bypass or context.principal.role == "owner" or context.agent_full)
+        access = NotificationAccess(request)
+        try:
+            access.principal()
+            link_notices = True
+        except HTTPException:
+            link_notices = False
+        history = None
+        if match_notifications and link_notices:
+            history = await history_request(
+                request, priority=priority, notification_type=notification_type, query=notification_query,
+                automatic_rule_id=None, data_filter=data_filter,
+                created_after=created_after, created_before=created_before,
+            )
+        try:
+            _require(request, action="core:compositions:read")
+            allow_world = True
+        except HTTPException:
+            allow_world = False
+        inferred = {}
+        if unrestricted and include_inferred:
+            inferred = camera_sources(await request.app.state.config_store.list_pipelines())
+
+        def build_response(check_cancelled: Callable[[], None]) -> PipelineCapturePage:
+            links = {}
+            store = request.app.state.notifications.store
+            matching_ids = None
+            if match_notifications:
+                matching_ids = store.matching_capture_notice_ids(
+                    filters=history.filters, read_filter=history.read_filter, cancel_check=check_cancelled,
+                ) if history else set()
+            # Unfiltered time bins need neither notice metadata nor image contents.
+            if link_notices and (matching_ids is None or matching_ids) and not (
+                unrestricted and mode == "bins" and not (camera_id or group_id or linked_only or notification_id)
+            ):
+                links = capture_links.read(
+                    store, access=access, unrestricted=unrestricted,
+                    cancel=check_cancelled, notification_id=notification_id,
+                )
+            page = capture_page(
+                request.app.state.pipeline_telemetry_store, query, links=links, inferred_cameras=inferred,
+                unrestricted=unrestricted, allow_world=allow_world, cancel=check_cancelled,
+                matching_notice_ids=matching_ids,
+            )
+            check_cancelled()
+            return PipelineCapturePage.model_validate(page)
+
+        return await _run_cancelable_request_work(
+            request, build_response, limiter=request.app.state.pipeline_telemetry_read_limiters["aggregate_image_markers"],
         )
 
     @app.get(
@@ -4459,10 +4596,40 @@ def create_app() -> FastAPI:
             size_bytes=size,
         )
 
+    file_previews = FilePreviews()
+    preview_limiter = _RequestConcurrencyLimiter(1)
+
     @app.get("/files/{path:path}")
     async def get_user_file(request: Request, path: str) -> Response:
-        candidate = await authorize_user_file(request, path)
+        if request.query_params.get("preview") == "1":
+            headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+            try:
+                candidate = await authorize_user_file(request, path)
+                preview = await _run_cancelable_request_work(
+                    request, partial(file_previews.read, candidate), limiter=preview_limiter,
+                )
+                # Access, including grants on shared evidence, can change while a
+                # thumbnail is queued or encoded. Never cache an access decision.
+                initial = _auth_context(request)
+                current = request.app.state.auth.resolve_request(request, refresh=False)
+                if (current.principal != initial.principal
+                        or current.agent_scopes != initial.agent_scopes):
+                    raise HTTPException(403, "Permission denied", headers=headers)
+                authorized = await authorize_user_file(request, path)
+                if authorized != candidate or not preview.current(candidate):
+                    raise FileNotFoundError
+            except HTTPException as exc:
+                exc.headers = {**(exc.headers or {}), **headers}
+                raise
+            except PreviewTooLarge:
+                raise HTTPException(413, "Image exceeds the preview limit", headers=headers) from None
+            except UnsupportedPreview:
+                raise HTTPException(415, "Preview unavailable for this file", headers=headers) from None
+            except OSError:
+                raise HTTPException(404, "File not found", headers=headers) from None
+            return Response(preview.content, media_type=preview.media_type, headers=headers)
 
+        candidate = await authorize_user_file(request, path)
         return FileResponse(
             path=candidate,
             media_type=_guess_media_type(candidate.name),
@@ -4520,87 +4687,45 @@ def create_app() -> FastAPI:
     async def list_notifications(
         request: Request,
         include_silent: bool = False,
+        include_ongoing: bool = False,
         before: int | None = None,
         limit: int = 50,
-        priority: list[str] | None = Query(default=None),
-        notification_type: list[str] | None = Query(default=None, alias="type"),
-        query: str | None = None,
-        automatic_rule_id: str | None = Query(default=None, min_length=1, max_length=128),
-        data_filter: str | None = Query(default=None, max_length=8192),
-        created_after: float | None = Query(default=None, ge=0, allow_inf_nan=False),
-        created_before: float | None = Query(default=None, ge=0, allow_inf_nan=False),
+        history: HistoryRequest = Depends(history_request),
     ) -> dict[str, Any]:
-        _require(request, action="core:notifications:read")
-        if created_after is not None and created_before is not None and created_after >= created_before:
-            raise HTTPException(422, "Notification time interval must have positive duration")
-        from toposync.runtime.notifications.store import parse_data_filter
-        try:
-            filters = parse_data_filter(data_filter)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        scopes = _auth_context(request).agent_scopes
-        metadata_only = bool(scopes and "images" not in scopes)
-        if metadata_only and (query or filters or automatic_rule_id):
-            raise HTTPException(403, {"code": "agent_permission_required", "requires": ["images"]})
-        access = NotificationAccess(request)
-        read_filter = access
-        if automatic_rule_id is not None:
-            from toposync.runtime.notifications.automatic_origin import matches_automatic_notice
-
-            controller = request.app.state.automatic
-            rule = controller.managed_rules.get(automatic_rule_id, {})
-            selection = rule.get("summary", {}).get("notice_filter")
-            if not selection and controller.available:
-                return {"notifications": [], "next_cursor": None}
-            # Suspended providers no longer discover rules. Historical origin and
-            # the notification's own access scope are still verified below.
-            selection = selection or {}
-            if any(key in filters and filters[key] != value for key, value in selection.items()):
-                return {"notifications": [], "next_cursor": None}
-            try:
-                filters = parse_data_filter({**filters, **selection})
-            except ValueError as exc:
-                raise HTTPException(422, str(exc)) from exc
-            owner_id = controller._managed_owner(controller.state)
-
-            def matches_selection(payload):
-                return access(payload) and matches_automatic_notice(payload, automatic_rule_id, owner_id)
-
-            read_filter = matches_selection
-
         runtime: NotificationsRuntime = request.app.state.notifications
-        interpretation = None
-        if query and (created_after is not None or created_before is not None):
-            query, _ = resolve_history_time(query, None, explicit_range=True)
-        if query and created_after is None and created_before is None:
-            settings = await request.app.state.config_store.get_settings()
-            query, interpretation = resolve_history_time(query, settings.core.get("timezone"))
-            if interpretation and interpretation.get("reason"):
-                return {"notifications": [], "next_cursor": None,
-                        "search": {"mode": "literal", "status": "degraded", **interpretation}}
-            if interpretation:
-                created_after = interpretation["time_range"]["created_after"]
-                created_before = interpretation["time_range"]["created_before"]
+        scopes = _auth_context(request).agent_scopes
 
         def build_response(check_cancelled: Callable[[], None]) -> dict[str, Any]:
             items, next_cursor = runtime.list_sync(
                 before=before,
                 limit=limit,
-                priorities=priority,
-                types=notification_type,
-                query=query,
                 include_silent=include_silent and "v2" in scopes,
-                data_filter=filters,
-                created_after=created_after,
-                created_before=created_before,
-                read_filter=read_filter,
+                viewer_id=None if scopes else history.viewer_id,
+                read_filter=history.read_filter,
                 cancel_check=check_cancelled,
+                **history.filters,
             )
-            if metadata_only:
+            if history.metadata_only:
                 fields = ("id", "type", "priority", "createdAt", "updatedAt")
                 items = [{key: item[key] for key in fields} for item in items]
-            return {"notifications": items, "next_cursor": next_cursor,
-                    **({"search": {"mode": "literal", "status": "ready", **interpretation}} if interpretation else {})}
+            response = {"notifications": items, "next_cursor": next_cursor}
+            if history.search:
+                response["search"] = history.search
+            start = history.filters.get("created_after")
+            if include_ongoing and before is None and not scopes and start is not None and not history.search:
+                # This separate live section must not change the cursor or count of the period itself.
+                ongoing_limit = 20
+                ongoing, _ = runtime.list_sync(
+                    ongoing=True,
+                    limit=ongoing_limit + 1,
+                    viewer_id=history.viewer_id,
+                    read_filter=history.read_filter,
+                    cancel_check=check_cancelled,
+                    **{**history.filters, "created_after": None, "created_before": start},
+                )
+                response["ongoing"] = ongoing[:ongoing_limit]
+                response["ongoing_truncated"] = len(ongoing) > ongoing_limit
+            return response
 
         return await _run_cancelable_request_work(
             request,
@@ -4626,12 +4751,21 @@ def create_app() -> FastAPI:
         summary="Count visible notifications without their media or contents",
         openapi_extra={**AGENT_READ, "x-toposync-action": "core:notifications:read"},
     )
-    async def count_notifications(request: Request) -> dict[str, Any]:
-        _require(request, action="core:notifications:read")
+    async def count_notifications(
+        request: Request,
+        history: HistoryRequest = Depends(history_request),
+        include_through_seq: bool = False,
+    ) -> dict[str, Any]:
         runtime: NotificationsRuntime = request.app.state.notifications
 
         def build_response(check_cancelled: Callable[[], None]) -> dict[str, Any]:
-            return runtime.count_summary_sync(cancel_check=check_cancelled, read_filter=NotificationAccess(request), viewer_id=_auth_context(request).principal.user_id)
+            return runtime.count_summary_sync(
+                cancel_check=check_cancelled,
+                read_filter=history.read_filter,
+                viewer_id=history.viewer_id,
+                filters=history.filters,
+                include_through_seq=include_through_seq,
+            )
 
         return await _run_cancelable_request_work(
             request,
@@ -4644,6 +4778,40 @@ def create_app() -> FastAPI:
         _require(request, action="core:notifications:read")
         runtime: NotificationsRuntime = request.app.state.notifications
         return await runtime.mark_all_viewed(read_filter=NotificationAccess(request), viewer_id=_auth_context(request).principal.user_id)
+
+    @app.post("/api/notifications/viewed/selection")
+    async def mark_notification_selection_viewed(
+        request: Request,
+        history: HistoryRequest = Depends(history_request),
+        notification_id: str | None = Query(default=None, min_length=1, max_length=128),
+        through_seq: int | None = Query(default=None, ge=0, lt=2**63 - 1),
+        selection_revision: str | None = Query(default=None, pattern=r"^[0-9a-f]{64}$"),
+    ) -> dict[str, Any]:
+        if (notification_id is None) == (through_seq is None):
+            raise HTTPException(422, "Specify either notification_id or through_seq")
+        if through_seq is not None and selection_revision is None:
+            raise HTTPException(422, "Bulk reads require the counted selection_revision")
+        allowed = {"notification_id"} if notification_id is not None else {
+            "through_seq", "selection_revision", "priority", "type", "query", "automatic_rule_id", "data_filter", "created_after", "created_before",
+        }
+        if request.query_params.keys() - allowed:
+            raise HTTPException(422, "Unsupported selection filter")
+        runtime: NotificationsRuntime = request.app.state.notifications
+        filters = {"notification_ids": [notification_id]} if notification_id is not None else history.filters
+        try:
+            marked = await asyncio.to_thread(
+                runtime.store.mark_selection_viewed,
+                viewer_id=history.viewer_id,
+                filters=filters,
+                through_seq=through_seq,
+                selection_revision=selection_revision,
+                read_filter=history.read_filter,
+            )
+        except NotificationSelectionChanged:
+            raise HTTPException(409, {"code": "notification_selection_changed"}) from None
+        if not marked:
+            raise HTTPException(404, "Notification not found")
+        return {"viewed": True}
 
     @app.get("/api/notifications/stream")
     async def notifications_stream(request: Request) -> StreamingResponse:

@@ -69,3 +69,33 @@ test("a skipped midnight does not shift the other civil day boundaries", () => {
     }
   } finally { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; }
 });
+
+test("chart and alert intervals preserve the actual instants in both occurrences of a repeated hour", () => {
+  const previous = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    const second = time => Date.parse("2026-11-01T" + time + "Z") / 1000;
+    for (const [start, end] of [["05:55", "06:05"], ["06:05", "06:20"], ["05:10", "06:10"]]) {
+      const period = context.exports.periodFromSeconds(second(start), second(end));
+      const range = resolve(JSON.parse(JSON.stringify(period)));
+      assert.equal(range.createdAfter, second(start));
+      assert.equal(range.createdBefore, second(end));
+      assert.match(context.exports.formatCustomPeriod(period, "en"), /GMT-5/);
+    }
+    const zoom = context.exports.periodFromSeconds(second("06:05"), second("06:20"));
+    const edited = resolve({ ...zoom, endInstant: undefined, endTime: "02:00" });
+    assert.equal(edited.createdAfter, second("06:05"));
+    assert.equal(edited.createdBefore, second("07:00"));
+    process.env.TZ = "America/Sao_Paulo";
+    assert.equal(resolve(zoom).createdAfter, second("06:05"));
+    assert.equal(resolve(zoom).createdBefore, second("06:20"));
+    assert.equal(context.exports.periodForEditing(zoom).startTime, "03:05:00.000");
+    assert.equal(context.exports.periodForEditing({ preset: "5m", startInstant: "bad" }).startInstant, undefined);
+    for (const bad of [NaN, Infinity, -1, second("06:20"), "0"]) {
+      assert.throws(() => resolve({ ...zoom, startInstant: bad }), /invalid_period/);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});

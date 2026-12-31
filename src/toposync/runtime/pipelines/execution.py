@@ -404,6 +404,9 @@ class NodeExecutionContext:
         event_id: str | None = None,
         event_code: str | None = None,
         tracking_id: str | None = None,
+        camera_id: str | None = None,
+        world: dict[str, Any] | None = None,
+        capture_evidence: dict[str, Any] | None = None,
     ) -> None:
         store = self.telemetry_store
         if store is None:
@@ -444,6 +447,9 @@ class NodeExecutionContext:
                     event_id=event_id,
                     event_code=event_code,
                     tracking_id=tracking_id,
+                    camera_id=camera_id,
+                    world=world,
+                    capture_evidence=capture_evidence,
                 )
             except Exception:
                 continue

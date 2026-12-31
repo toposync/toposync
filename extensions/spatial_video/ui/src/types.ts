@@ -115,6 +115,7 @@ export type CameraLiveVariant = {
 
 export type CameraLiveView = {
   id: string;
+  owner_kind?: string;
   camera_id?: string | null;
   name: string;
   enabled?: boolean;

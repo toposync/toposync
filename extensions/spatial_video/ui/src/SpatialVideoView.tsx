@@ -1,6 +1,6 @@
 import { isViewportControl, useViewportGesture } from "../../../../frontend/shared/main2d/useViewportGesture";
 import { fitOrthographicCamera, moveOrthographicCamera, type CameraMotion } from "./orthographicCamera";
-import { pinBounds, useSpatialFraming, SpatialProjectionStatus } from "./spatialFraming";
+import { pinBounds, pinTrails, useSpatialFraming, SpatialProjectionStatus } from "./spatialFraming";
 import { useViewportWheel } from "../../../../frontend/shared/main2d/useViewportWheel";
 import type { HostI18n } from "@toposync/plugin-api";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -19,8 +19,9 @@ import { useProjectionSources } from "./useProjectionSources";
 import { releaseProjection, reconcileProjections, type ProjectionEntry } from "./projectionEntries";
 import { mappedControlPointSets } from "./candidates";
 import { usePanoramaGroundLayer } from "./panoramaGroundLayer";
-import { markerEntries, markerVideoStatus, type MarkerVideoStatus } from "./markers";
+import { hasProjectableSource, markerEntries, markerVideoStatus, type MarkerVideoStatus } from "./markers";
 import { readSpatialVideoSettings, SPATIAL_VIDEO_RENDER_VIEW_ID } from "./spatialSettings";
+import { useSpatialControls } from "./SpatialControls";
 import { SpatialVideoCompatibilityNotice } from "./SpatialVideoCompatibilityNotice";
 import { textureFrameVersion } from "./streamTexture";
 
@@ -267,22 +268,22 @@ function SpatialNotificationPinView({
   screenY,
   priority,
   closed,
-  trail,
+  trails,
 }: {
   screenX: number;
   screenY: number;
   priority?: Notification2DPin["priority"];
   closed?: boolean;
-  trail?: ReadonlyArray<{ x: number; y: number }>;
+  trails: ReadonlyArray<ReadonlyArray<{ x: number; y: number }>>;
 }): React.ReactElement {
   const tone = priority ?? "medium";
   const color = NOTIFICATION_PRIORITY_COLOR[tone];
   const reactId = React.useId();
   const gradId = `spatial-notification-pin-${reactId.replace(/:/g, "")}`;
-  const trailPath =
-    trail && trail.length >= 2
-      ? trail.map((point, index) => `${index === 0 ? "M" : "L"} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(" ")
-      : null;
+  const trailPath = trails
+    .filter(segment => segment.length >= 2)
+    .map(segment => segment.map((point, index) => `${index === 0 ? "M" : "L"} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(" "))
+    .join(" ");
 
   return (
     <>
@@ -331,6 +332,8 @@ export function SpatialVideoView({ i18n, onConfigureElement,
   compositionId,
   initialViewBounds,
   autoFrameNotification,
+  notificationCameraSources,
+  onClearNotification,
   viewSettings,
   activeNotification,
   activeNotificationRenderer,
@@ -384,7 +387,7 @@ export function SpatialVideoView({ i18n, onConfigureElement,
   }, [notificationOverlay]);
 
   const pinData = useMemo(() => notificationOverlay?.pin(), [notificationOverlay, version]);
-  const { frame, frameRef, interact, controls } = useSpatialFraming(i18n, compositionId, initialViewBounds,
+  const { frame, frameRef, interact, frameControl, hasLocation, controls } = useSpatialFraming(i18n, compositionId, initialViewBounds,
     activeNotification?.id, pinBounds(pinData), autoFrameNotification);
   const notificationPin = useMemo(() => {
     if (!pinData) return null;
@@ -392,11 +395,11 @@ export function SpatialVideoView({ i18n, onConfigureElement,
     const { width, height } = lastSizeRef.current;
     const rect = { width, height } as DOMRect;
     const head = worldToScreen({ x: pinData.x, z: pinData.z }, rect, viewBounds);
-    const trail = pinData.trail && pinData.trail.length >= 2 ? pinData.trail.map((point) => worldToScreen(point, rect, viewBounds)) : undefined;
+    const trails = pinTrails(pinData).map(segment => segment.map(point => worldToScreen(point, rect, viewBounds)));
     return {
       screenX: head.x,
       screenY: head.y,
-      trail,
+      trails,
       priority: pinData.priority,
       closed: pinData.closed,
     };
@@ -420,7 +423,7 @@ export function SpatialVideoView({ i18n, onConfigureElement,
   }, [frameRef, requestRender, syncViewBounds]);
 
   const { candidates, activePoses, unavailable, liveViewsLoading, liveViewsError } = useProjectionSources(
-    { compositionId, elements, elementTypesById }, projectionEntriesRef,
+    { compositionId, elements, elementTypesById, notificationCameraSources }, projectionEntriesRef,
   );
 
   useEffect(() => {
@@ -509,7 +512,7 @@ export function SpatialVideoView({ i18n, onConfigureElement,
     fitCamera(lastSizeRef.current);
   }, [fitCamera, frame, initialViewBounds, sceneBounds]);
 
-  const panoramaLayer = usePanoramaGroundLayer(sceneRef, elements, elementTypesById, requestRender);
+  const panoramaLayer = usePanoramaGroundLayer(sceneRef, elements, elementTypesById, requestRender, notificationCameraSources);
 
   useEffect(() => {
     const group = projectionGroupRef.current;
@@ -558,23 +561,22 @@ export function SpatialVideoView({ i18n, onConfigureElement,
     const ordered = [...elements]
       .map((element, index) => ({ element, index }))
       .sort((a, b) => elementLayerRank(b.element, elementTypesById) - elementLayerRank(a.element, elementTypesById) || b.index - a.index);
+    const hits: string[] = [];
     for (const { element } of ordered) {
       const def = elementTypesById[element.type];
       try {
         if (def?.hitTest2D?.({ element, world, viewport })) {
-          onElementActivated(element.id, "click");
-          return;
+          hits.push(element.id);
+          continue;
         }
       } catch {
         // Fall through to the simple proximity hit test.
       }
       const dx = world.x - element.position.x;
       const dz = world.z - element.position.z;
-      if (dx * dx + dz * dz <= 0.18 * 0.18) {
-        onElementActivated(element.id, "click");
-        return;
-      }
+      if (dx * dx + dz * dz <= 0.18 * 0.18) hits.push(element.id);
     }
+    pick.current(hits, event.currentTarget);
   });
 
   const markerStatusByElementId = useMemo(() => {
@@ -593,18 +595,19 @@ export function SpatialVideoView({ i18n, onConfigureElement,
     return out;
   }, [activePoses, candidates, version]);
   const markers = useMemo(() => markerEntries(elements, elementTypesById), [elementTypesById, elements, version]);
-  const markerButtons = useMemo(() => {
-    const { width, height } = lastSizeRef.current;
-    const rect = { width, height } as DOMRect;
-    return markers.map(({ elementId, marker }, index) => {
-      const screen = worldToScreen({ x: marker.x, z: marker.z }, rect, viewBounds);
-      return { elementId, marker, status: markerStatusByElementId.get(elementId) ?? null, index, x: screen.x, y: screen.y };
-    }).filter(({ x, y }) => x >= 0 && x < width && y >= 0 && y < height);
-  }, [markerStatusByElementId, markers, viewBounds]);
+  const { width, height } = lastSizeRef.current;
+  const project = useCallback((point: { x: number; z: number }) =>
+    worldToScreen(point, { width, height } as DOMRect, viewBounds), [width, height, viewBounds]);
+  const { pick, buttons, cameraButton } = useSpatialControls({ i18n, compositionId, elements, elementTypesById, markers,
+    width, height, statuses: markerStatusByElementId, project, frameControl, onElementActivated,
+    cameraSources: hasLocation ? undefined : notificationCameraSources });
 
+  const hasCompatibleProjection = panoramaLayer.ready > 0 || hasProjectableSource(candidates,
+    notificationCameraSources ? markerStatusByElementId : undefined);
   return (
     <div
       ref={containerRef}
+      tabIndex={-1}
       className="viewportRoot"
       style={{ position: "relative", overflow: "hidden", touchAction: "none", background: "var(--color-canvas2d-background)" }}
       {...gesture}
@@ -633,87 +636,22 @@ export function SpatialVideoView({ i18n, onConfigureElement,
             screenY={notificationPin.screenY}
             priority={notificationPin.priority}
             closed={notificationPin.closed}
-            trail={notificationPin.trail}
+            trails={notificationPin.trails}
           />
         ) : null}
-        {markerButtons.map(({ elementId, marker, status, index, x, y }) => (
-          <button
-            key={`${elementId}:${marker.id || index}`}
-            type="button"
-            className={[
-              "main2dMarkerButton",
-              marker.className ?? "",
-              marker.state === "on" ? "isOn" : "",
-              marker.state === "off" ? "isOff" : "",
-              marker.state === "unknown" ? "isUnknown" : "",
-            ].filter(Boolean).join(" ")}
-            title={[marker.subtitle ? `${marker.title} · ${marker.subtitle}` : marker.title, status?.title].filter(Boolean).join(" · ")}
-            aria-label={marker.title}
-            data-viewport-marker=""
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={() => onElementActivated?.(elementId, "click")}
-            style={{
-              position: "absolute",
-              left: x,
-              top: y,
-              width: 32,
-              height: 32,
-              borderRadius: 999,
-              transform: "translate(-50%, -50%)",
-              border: "1px solid rgba(226,232,240,0.5)",
-              background: "rgba(15,23,42,0.68)",
-              color: "rgba(226,232,240,0.92)",
-              boxShadow: "0 8px 18px rgba(0,0,0,0.24)",
-              pointerEvents: "auto",
-              display: "grid",
-              placeItems: "center",
-              padding: 0,
-            }}
-          >
-            <i
-              className={`fa-solid fa-${marker.icon || "circle-dot"}`}
-              aria-hidden="true"
-              style={{
-                fontSize: 14,
-                lineHeight: 1,
-              }}
-            />
-            {status ? (
-              <span
-                aria-hidden="true"
-                style={{
-                  position: "absolute",
-                  right: -4,
-                  bottom: -4,
-                  width: 17,
-                  height: 17,
-                  borderRadius: 999,
-                  display: "grid",
-                  placeItems: "center",
-                  border: `1px solid ${status.border}`,
-                  background: status.background,
-                  color: status.color,
-                  boxShadow: "0 6px 12px rgba(0,0,0,0.32)",
-                }}
-              >
-                <i
-                  className={`fa-solid fa-${status.icon}`}
-                  style={{
-                    fontSize: status.kind === "loading" ? 10 : 9,
-                    animation: status.kind === "loading" ? "spatialVideoMarkerSpin 0.9s linear infinite" : undefined,
-                  }}
-                />
-              </span>
-            ) : null}
-          </button>
-        ))}
+        {buttons}
       </div>
+      {hasCompatibleProjection && cameraButton}
       <SpatialProjectionStatus count={panoramaLayer.ready} i18n={i18n} />
       <SpatialVideoCompatibilityNotice
+        key={activeNotification?.id}
+        focused={notificationCameraSources !== undefined}
+        hasLocation={hasLocation}
+        onClearNotification={onClearNotification}
         loading={liveViewsLoading || panoramaLayer.loading}
         error={liveViewsError}
         issues={panoramaLayer.issues} unavailable={unavailable} i18n={i18n} onConfigure={onConfigureElement}
-        hasCompatibleProjection={candidates.length > 0 || panoramaLayer.ready > 0}
+        hasCompatibleProjection={hasCompatibleProjection}
       />
     </div>
   );

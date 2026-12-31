@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { i18n } from "../util/i18n";
@@ -20,6 +20,8 @@ type Props = {
   onIndexChange: (index: number) => void;
   onClose: () => void;
   onImageError?: (url: string) => void;
+  swipe?: boolean;
+  pagination?: { total: number; loading: boolean; retry?: () => void };
 };
 
 function getFullscreenElement(): Element | null {
@@ -78,24 +80,27 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "input" || tag === "textarea" || tag === "select" || Boolean((target as HTMLElement).isContentEditable);
 }
 
-export function FullscreenImageViewer({ open, items, index, onIndexChange, onClose, onImageError }: Props): React.ReactElement | null {
+export function FullscreenImageViewer({ open, items, index, onIndexChange, onClose, onImageError, swipe = false, pagination }: Props): React.ReactElement | null {
   const { t } = i18n.useI18n();
-  const total = items.length;
-  const currentIndex = total > 0 ? Math.max(0, Math.min(index, total - 1)) : 0;
+  const loaded = items.length;
+  const total = pagination?.total ?? loaded;
+  const currentIndex = Math.max(0, Math.min(index, loaded - 1));
   const activeItem = items[currentIndex] ?? null;
-  const canNavigate = total > 1;
+  // The last loaded image is not necessarily the last image in the gallery.
+  const canGoBack = pagination ? currentIndex > 0 : loaded > 1;
+  const canGoForward = pagination ? currentIndex + 1 < loaded : loaded > 1;
+  const touchStart = useRef<React.Touch>();
+  const [unavailable, setUnavailable] = useState<string>();
   const panelRef = useRef<HTMLDivElement>(null);
   const visible = open && activeItem !== null;
 
   const showPrev = useCallback(() => {
-    if (!canNavigate) return;
-    onIndexChange((currentIndex - 1 + total) % total);
-  }, [canNavigate, currentIndex, onIndexChange, total]);
+    if (canGoBack) onIndexChange((currentIndex - 1 + loaded) % loaded);
+  }, [canGoBack, currentIndex, onIndexChange, loaded]);
 
   const showNext = useCallback(() => {
-    if (!canNavigate) return;
-    onIndexChange((currentIndex + 1) % total);
-  }, [canNavigate, currentIndex, onIndexChange, total]);
+    if (canGoForward) onIndexChange((currentIndex + 1) % loaded);
+  }, [canGoForward, currentIndex, onIndexChange, loaded]);
 
   const close = useCallback(() => {
     onClose();
@@ -109,9 +114,9 @@ export function FullscreenImageViewer({ open, items, index, onIndexChange, onClo
   }, [visible]);
 
   useEffect(() => {
-    if (!open || total > 0) return;
+    if (!open || loaded > 0) return;
     close();
-  }, [close, open, total]);
+  }, [close, open, loaded]);
 
   useEffect(() => {
     if (!open || index === currentIndex) return;
@@ -156,7 +161,8 @@ export function FullscreenImageViewer({ open, items, index, onIndexChange, onClo
   if (!open || !activeItem || typeof document === "undefined") return null;
 
   return createPortal(
-    <div ref={panelRef} tabIndex={-1} className="fullscreenImageViewerBackdrop" role="dialog" aria-modal="true" aria-label={t("core.ui.image_viewer.title", {}, "Image viewer")}>
+    <div ref={panelRef} tabIndex={-1} className={pagination ? "fullscreenImageViewerBackdrop isCaptureViewer" : "fullscreenImageViewerBackdrop"}
+      role="dialog" aria-modal="true" aria-label={t("core.ui.image_viewer.title", {}, "Image viewer")}>
       <div className="fullscreenImageViewerHeader">
         <div className="fullscreenImageViewerTitle">{activeItem.label || t("core.ui.image_viewer.title", {}, "Image viewer")}</div>
         <button
@@ -175,26 +181,48 @@ export function FullscreenImageViewer({ open, items, index, onIndexChange, onClo
           className="iconButton fullscreenImageViewerButton fullscreenImageViewerNav isPrev"
           type="button"
           onClick={showPrev}
-          disabled={!canNavigate}
+          disabled={!canGoBack}
           aria-label={t("core.ui.image_viewer.previous", {}, "Previous image")}
           title={t("core.ui.image_viewer.previous", {}, "Previous image")}
         >
           <Icon name="chevron-left" />
         </button>
 
-        <div className="fullscreenImageViewerImageBox">
-          <StoredImageEvidence
+        <div className="fullscreenImageViewerImageBox"
+          onTouchStart={swipe ? event => {
+            touchStart.current = event.touches.length === 1 && (window.visualViewport?.scale ?? 1) === 1
+              ? event.touches[0] : undefined;
+          } : undefined}
+          onTouchCancel={swipe ? () => { touchStart.current = undefined; } : undefined}
+          onTouchEnd={swipe ? event => {
+            const start = touchStart.current;
+            touchStart.current = undefined;
+            const end = event.changedTouches[0];
+            if (!start || !end || end.identifier !== start.identifier || event.touches.length) return;
+            const distance = end.clientX - start.clientX;
+            if (Math.abs(distance) < 48 || Math.abs(distance) < 2 * Math.abs(end.clientY - start.clientY)) return;
+            if (distance < 0) showNext();
+            else showPrev();
+          } : undefined}
+        >
+          {pagination && unavailable === activeItem.url ? <div className="captureMissing" role="status">
+            <Icon name="image" />{t("core.ui.captures.expired")}
+          </div> : <StoredImageEvidence
             url={activeItem.url}
             label={activeItem.label || ""}
-            onError={() => onImageError?.(activeItem.url)}
-          />
+            hideEmptyMessage={Boolean(pagination)}
+            onError={() => {
+              if (pagination) setUnavailable(activeItem.url);
+              onImageError?.(activeItem.url);
+            }}
+          />}
         </div>
 
         <button
           className="iconButton fullscreenImageViewerButton fullscreenImageViewerNav isNext"
           type="button"
           onClick={showNext}
-          disabled={!canNavigate}
+          disabled={!canGoForward}
           aria-label={t("core.ui.image_viewer.next", {}, "Next image")}
           title={t("core.ui.image_viewer.next", {}, "Next image")}
         >
@@ -205,9 +233,13 @@ export function FullscreenImageViewer({ open, items, index, onIndexChange, onClo
       <div className="fullscreenImageViewerFooter">
         <div className="fullscreenImageViewerCaption">
           {activeItem.meta ? <span>{activeItem.meta}</span> : null}
-          <span className="fullscreenImageViewerCounter">
+          <span className="fullscreenImageViewerCounter" aria-live="polite">
             {t("core.ui.image_viewer.counter", { current: currentIndex + 1, total }, `${currentIndex + 1} / ${total}`)}
           </span>
+          {!canGoForward && pagination?.loading && <span role="status">{t("core.ui.captures.loading")}</span>}
+          {!canGoForward && pagination?.retry && <button type="button" className="pillButton" onClick={pagination.retry}>
+            {t("core.actions.retry")}
+          </button>}
         </div>
       </div>
     </div>,

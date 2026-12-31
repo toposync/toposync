@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 
+import { syncActivityClock } from "../../util/notificationPeriod";
 import { App } from "../App";
 import {
   getAuthStatus,
@@ -37,7 +38,9 @@ export function AuthGate(): React.ReactElement {
     setStage("loading");
     setError("");
     try {
+      const sent = Date.now();
       const next = await getAuthStatus();
+      syncActivityClock(next.server_time, sent, Date.now());
       setStatus(next);
       setStage("ready");
     } catch {

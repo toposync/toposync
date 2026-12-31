@@ -89,7 +89,7 @@ export function useOpticalPointTrial({ t, request, cameraId, sourceId, artifact,
     setReceipt(null);
     setPipeline("");
     setZoom("");
-    if (!enabled) return;
+    if (!enabled) { setOpen(false); return; }
     const controller = new AbortController();
     const signal = lifetime.current = controller.signal;
     request(path, "GET", undefined, signal).then(data => {

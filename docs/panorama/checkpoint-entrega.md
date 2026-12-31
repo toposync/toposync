@@ -1,5 +1,23 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Consulta e controle da panorâmica ao vivo — 31/12/2026
+
+A vista abre com navegação local. O operador pode ampliar e deslocar
+a imagem sem mover a câmera. O botão **Controlar câmera** habilita
+o apontamento, os atalhos e os ensaios ópticos quando a sessão
+tem permissão. A consulta de um aviso permanece em modo de leitura,
+inclusive se a câmera consultada já estava aberta.
+
+Ocultar o painel, trocar a referência ou reconectar encerra o modo
+de controle. Se houver movimento em andamento, o cliente solicita
+a parada antes de encerrar a sessão. Ao voltar, o vídeo e as consultas
+de estado podem retomar sem reenviar o destino.
+
+Os ensaios com vídeo sintético e respostas simuladas verificaram
+a navegação local, a seleção, a ocultação e a retomada em Chromium
+e WebKit. A parada física e a cobertura da panorâmica continuam
+dependentes da confirmação no equipamento.
+
 ## Interrupção de vídeo durante uma rota por preset — 27/12/2026
 
 Se a observação detectar deslocamento e o quadro seguinte chegar após

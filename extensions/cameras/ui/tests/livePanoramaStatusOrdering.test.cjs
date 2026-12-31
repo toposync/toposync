@@ -30,8 +30,8 @@ function harness() {
       pending.push({ resolve, reject });
     }),
     stateRef: { current: { moving: false, sequence: 0 } },
-    observationGeneration: { current: 0 }, pendingTarget: { current: null },
-    externalMovingRef: { current: false }, setMarker() {}, setError() {},
+    observationGeneration: { current: 0 }, marker: { current: null },
+    externalMovingRef: { current: false }, setMarker(value) { context.marker.current = value; }, setError() {},
     setExternalMoving: value => external.push(value), clear: () => cleared.push(true),
     isExternalMotionEpoch: helpers.exports.isExternalMotionEpoch,
     hasCompletedLiveResult: helpers.exports.hasCompletedLiveResult,
@@ -63,9 +63,9 @@ test('slow refresh is single-flight and the next poll recovers after failure', a
 
 test('external motion without a controller command clears the target, including a physical-only report', async () => {
   const h = harness();
-  h.context.pendingTarget.current = { x: .4, y: .6 };
+  h.context.marker.current = { x: .4, y: .6 };
   h.inspect(); await h.resolve(0, 10, true);
-  assert.equal(h.context.pendingTarget.current, null);
+  assert.equal(h.context.marker.current, null);
   h.inspect(); await h.resolve(1, 10, false, 'moving');
   h.inspect(); await h.resolve(2, 10);
   assert.deepEqual(h.external, [true, false]);
@@ -113,7 +113,7 @@ function acceptance() {
     alive: { current: true }, session: { current: 'session' }, sequence: { current: 1 },
     hasCompletedLiveResult: helpers.exports.hasCompletedLiveResult,
     stateRef: { current: { session_id: 'session', sequence: 1, moving: false, result: { sequence: 1, verified: true } } },
-    observationGeneration: { current: 0 }, pendingTarget: { current: null },
+    observationGeneration: { current: 0 }, setControlling() {},
     setMarker() {}, clear: () => cleared.push(true), setState: state => states.push(state),
   });
   vm.runInContext(acceptCode, context);

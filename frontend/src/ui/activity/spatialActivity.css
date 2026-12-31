@@ -1,0 +1,115 @@
+.spatialActivityButton.iconButton { position: relative; flex-shrink: 0; }
+.spatialActivityButton[data-visible="true"] { color: var(--accent); }
+.spatialActivityButton > span {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  padding: 0 5px;
+  color: var(--text);
+  background: var(--color-surface-solid);
+  border: 1px solid var(--borderStrong);
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.spatialOptions.modalPanel { width: min(440px, 100%); }
+.spatialOptions label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 44px;
+  cursor: pointer;
+}
+.spatialOptions label:has(input:disabled) { cursor: default; color: var(--muted); }
+.spatialOptions input { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--accent); }
+.spatialOptions p { margin: var(--space-2) 0; font-size: var(--font-size-13); }
+.spatialSections { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
+.spatialSections .chipButton {
+  min-height: 44px;
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: 20px 1fr auto auto;
+  align-items: center;
+  text-align: left;
+  white-space: normal;
+}
+.spatialSections .chipButton i { margin: 0; }
+.spatialSections strong { font-variant-numeric: tabular-nums; }
+.spatialDetail.modalPanel { width: min(920px, 100%); }
+.spatialDetail > .modalBody { display: flex; flex-direction: column; min-height: 0; padding: 0; }
+.spatialBatch { display: flex; align-items: center; justify-content: center; gap: var(--space-3); }
+.spatialDetailContent { height: min(70dvh, 700px); min-height: 0; padding: var(--space-2); }
+
+.spatialCaptures { position: absolute; inset: 0; pointer-events: none; }
+.viewportRoot > .spatialCaptures { z-index: 2; }
+/* Both composition canvases are opaque at 450–460. Keep map controls above the captures. */
+.geographicMapStage > .spatialCaptures { z-index: 470; }
+.spatialCaptures [data-origin="position"] { --spatial-ink: #0f5465; }
+.spatialCaptures [data-origin="camera"], .spatialCaptures [data-origin="probable"] { --spatial-ink: #34485b; }
+.spatialCaptures line { stroke: var(--spatial-ink); stroke-width: 2px; }
+.spatialCaptures circle { fill: #7ae4d8; stroke: #173840; stroke-width: 1.5px; }
+.spatialCaptureMarker {
+  position: absolute;
+  pointer-events: auto;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  padding: 2px 6px;
+  gap: 6px;
+  border: 1px solid #172f3ac7;
+  border-radius: 11px;
+  background: #193642;
+  box-shadow: 0 3px 9px #03172252;
+  color: white;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+}
+.spatialCaptureMarker[data-origin="probable"] { border: 2px dashed #70cfc7; }
+.spatialCaptureMarker:hover, .spatialCaptureMarker:focus-visible {
+  outline: 3px solid #2dd4bf;
+  outline-offset: 2px;
+  z-index: 1;
+}
+.spatialThumbnail {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 36px;
+  border-radius: 7px;
+  pointer-events: none;
+  background: #0003;
+}
+.spatialThumbnail .captureImage { position: static; height: 100%; width: 100%; object-fit: cover; }
+.spatialThumbnail .captureMissing span { display: none; }
+.spatialCaptureMarker[data-preview="false"] .spatialThumbnail { position: absolute; inset: 0; width: 0; }
+.spatialMiniature { display: grid; width: 100%; height: 100%; overflow: hidden; border-radius: inherit; }
+.spatialPreview {
+  position: absolute;
+  display: grid;
+  width: 160px;
+  grid-template-rows: 100px 28px;
+  overflow: hidden;
+  border: 1px solid #172f3ac7;
+  border-radius: var(--radius-control);
+  color: var(--text);
+  background: var(--color-surface-solid);
+  box-shadow: var(--shadow-elevation-1);
+}
+.spatialPreview > span:last-child {
+  display: block;
+  padding: 6px;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  text-align: left;
+}
+.spatialPreview time { float: right; margin-left: 4px; }

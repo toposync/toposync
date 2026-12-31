@@ -89,6 +89,7 @@
     "GET /api/pipeline-inspection/{token}",
     "GET /api/pipeline-inspection/{token}/images/{node}/{sequence}",
     "GET /api/pipeline-results",
+    "GET /api/pipelines/telemetry/all/captures",
     "GET /api/pipelines/telemetry/all/image-markers",
     "GET /api/pipelines/telemetry/all/numeric",
     "GET /api/pipelines/{pipeline_name}/storage",
@@ -160,6 +161,7 @@
     "POST /api/compositions",
     "POST /api/files/upload",
     "POST /api/notifications/viewed",
+    "POST /api/notifications/viewed/selection",
     "PUT /api/composition"
   ]
 }

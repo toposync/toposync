@@ -1,0 +1,259 @@
+.captureBrowser {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  background: var(--color-application-background);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-14);
+  container-type: inline-size;
+}
+.captureBrowser.isEmbedded { background: transparent; }
+.captureToolbar, .captureActions, .captureActions [role="group"], .captureActions button, .captureCaption > span,
+.captureFilters label, .captureStats, .captureStrip, .captureMissing, .captureStatus, .captureNotice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.captureToolbar {
+  padding: var(--space-4) var(--space-5);
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.captureToolbar h1 { margin: 0; font-size: var(--font-size-20); line-height: var(--line-height-tight); }
+.captureTotals { margin-top: var(--space-1); color: var(--color-text-muted); font-size: var(--font-size-13); }
+.captureActions { flex-wrap: wrap; }
+.captureActions [role="group"] {
+  gap: 0;
+  padding: var(--space-1);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-solid);
+}
+.captureActions button, .captureBrowser .pillButton, .captureFilters button { min-height: var(--control-height-l); }
+.captureActions [role="group"] button {
+  font: inherit;
+  font-size: var(--font-size-13);
+  font-weight: var(--font-weight-semibold);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  padding: 0 var(--space-3);
+  cursor: pointer;
+  color: var(--color-text-muted);
+  background: transparent;
+}
+.captureActions [role="group"] button[aria-pressed="true"] {
+  background: var(--color-accent-background-strong);
+  color: var(--color-text-primary);
+  border-color: var(--color-accent-border);
+}
+.captureWarning { padding: 0 var(--space-4) var(--space-2); color: var(--color-text-muted); font-size: var(--font-size-12); }
+.captureBrowser .captureNew {
+  position: absolute;
+  align-self: center;
+  bottom: var(--space-4);
+  background: var(--color-surface-solid);
+  border-color: var(--color-accent-border);
+  z-index: 1;
+}
+.captureScroller {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  padding: 0 var(--space-5) var(--space-5);
+  scrollbar-gutter: stable;
+}
+.isEmbedded > .captureScroller { padding: 0; }
+.captureShelf { position: relative; }
+.captureShelf.isTimeline {
+  max-width: 940px;
+  margin-inline: auto;
+  margin-left: max(var(--space-5), calc((100% - 940px) / 2));
+}
+.captureShelf.isTimeline::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  inset-block: var(--space-4);
+  border-left: 2px solid var(--color-border-strong);
+}
+.captureShelf.isTimeline .capturePosition::before {
+  content: "";
+  position: absolute;
+  left: -18px;
+  top: var(--space-5);
+  width: 10px;
+  height: 10px;
+  background: var(--color-accent-teal);
+  outline: 3px solid var(--color-application-background);
+  border-radius: 50%;
+}
+.capturePosition { position: absolute; }
+.captureTile, .captureLarge {
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-solid);
+  border-radius: var(--radius-control);
+  width: 100%;
+  box-sizing: border-box;
+  color: inherit;
+  padding: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  font: inherit;
+  overflow: hidden;
+  cursor: pointer;
+}
+.captureTile { height: 100%; contain: layout paint; }
+.captureTile:hover, .captureLarge:hover { border-color: var(--color-accent-teal); }
+.captureBrowser button:focus-visible, .captureLarge:focus-visible {
+  outline: 3px solid var(--color-focus-ring-outer);
+  outline-offset: -3px;
+}
+.captureFrame, .captureLarge, .captureStrip > span { position: relative; overflow: hidden; }
+.captureFrame { width: 100%; min-height: 0; flex: 1; background: var(--color-application-background-secondary); }
+.captureImage { display: block; width: 100%; height: 100%; object-fit: cover; }
+.captureShelf.isSingle .captureImage { object-fit: contain; }
+.captureMissing { justify-content: center; height: 100%; color: var(--color-text-muted); flex-direction: column; font-size: var(--font-size-12); }
+.captureMissing .fa-solid { font-size: var(--font-size-18); }
+.captureCaption {
+  display: grid;
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-2) var(--space-3);
+  align-content: center;
+  gap: var(--space-1);
+  height: 62px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.captureCaption > span { min-width: 0; justify-content: space-between; font-size: var(--font-size-12); color: var(--color-text-muted); }
+.captureCaption strong { color: var(--color-text-primary); font-size: var(--font-size-13); }
+.captureCaption > span > :first-child, .captureStory > strong, .captureStats > span, .captureEventBadge {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.captureCaption > span > :last-child { flex: none; }
+.captureTime, .captureEventBadge, .captureLarge > .fa-solid, .captureNotice {
+  background: rgb(5 12 23 / 90%);
+  color: white;
+  position: absolute;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--space-2);
+  font-size: var(--font-size-12);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--line-height-normal);
+  font-weight: var(--font-weight-semibold);
+}
+.captureTime { top: var(--space-2); left: var(--space-2); }
+.captureEventBadge { bottom: var(--space-2); right: var(--space-2); max-width: 72%; color: #111b2c; }
+.captureNotice {
+  top: var(--space-2);
+  right: var(--space-2);
+  cursor: pointer;
+  min-width: var(--control-height-l);
+  min-height: var(--control-height-l);
+  border: 0;
+  justify-content: center;
+}
+.captureNotice:hover { background: var(--color-action-background); }
+.captureTile.isGroup + .captureNotice { right: auto; left: var(--space-4); top: var(--space-4); }
+.captureNotice .fa-solid { font-size: var(--font-size-16); }
+.captureTile.isGroup { padding: var(--space-3); align-items: center; flex-direction: row; gap: var(--space-4); }
+.captureTile.isGroup .captureFrame { flex: none; height: 100%; width: 32%; max-width: 240px; border-radius: var(--radius-tooltip); }
+.captureStory { min-width: 0; flex: 1; display: flex; gap: var(--space-1); flex-direction: column; }
+.captureStory time { font-size: var(--font-size-12); color: var(--color-text-muted); }
+.captureStory > strong { font-size: var(--font-size-16); }
+.captureStats { gap: var(--space-1); color: var(--color-text-muted); font-size: var(--font-size-12); white-space: nowrap; }
+.captureStrip { margin-top: var(--space-2); min-width: 0; gap: var(--space-1); }
+.captureStrip > span { height: 40px; width: 64px; border-radius: var(--space-2); }
+.captureStrip .captureMissing > span { display: none; }
+.captureStrip > span:last-child:not(:has(.captureImage, .captureMissing)) {
+  height: auto; width: auto; flex: none; font-size: var(--font-size-12);
+}
+.modalBody.captureDialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  overflow: hidden;
+}
+.captureDialogScroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.captureDialog > :not(.captureDialogScroll) { flex: none; }
+.captureDialog .captureActions:empty { display: none; }
+.captureDialog .captureActions { justify-content: flex-end; }
+.fullscreenImageViewerBackdrop.isCaptureViewer { background: var(--color-application-background); }
+.isCaptureViewer .fullscreenImageViewerCaption { overflow-wrap: anywhere; }
+.isCaptureViewer .fullscreenImageViewerButton { width: var(--control-height-l); height: var(--control-height-l); }
+@media (max-width: 600px) and (orientation: portrait) {
+  .isCaptureViewer .fullscreenImageViewerImageBox { inset: 0 0 calc(var(--control-height-l) + var(--space-3)); }
+  .isCaptureViewer .iconButton.fullscreenImageViewerNav { top: auto; bottom: 0; margin-block: 0; }
+  .isCaptureViewer .fullscreenImageViewerCaption { flex-direction: column; gap: var(--space-1); }
+}
+.captureLarge { aspect-ratio: 16 / 10; max-height: min(42dvh, 360px); background: var(--color-application-background); }
+.captureLarge img { object-fit: contain; }
+.captureLarge > .fa-solid { top: var(--space-2); right: var(--space-2); padding: var(--space-3); }
+.captureFacts { display: grid; gap: var(--space-2); font-size: var(--font-size-14); margin-bottom: 0; }
+.captureFacts div { display: grid; grid-template-columns: minmax(80px, 33%) minmax(0, 1fr); gap: var(--space-2); }
+.captureFacts dt { color: var(--color-text-muted); }
+.captureFacts dd { margin: 0; overflow-wrap: anywhere; }
+.captureStatus { flex-direction: column; justify-content: center; flex: 1; margin-block: var(--space-4); color: var(--color-text-muted); text-align: center; }
+.captureStatus strong { color: var(--color-text-primary); }
+.captureBrowser .captureLoad { display: flex; margin: var(--space-4) auto; }
+.captureFilters label { min-height: var(--control-height-l); cursor: pointer; overflow-wrap: anywhere; }
+.captureFilters input { width: var(--font-size-18); height: var(--font-size-18); flex: none; accent-color: var(--color-action-background); }
+.captureChoices { min-width: 0; margin: 0; border: 1px solid var(--color-border-subtle); border-radius: var(--radius-control); }
+@media (max-width: 420px) {
+  .captureDialog .captureActions button { width: 100%; justify-content: center; }
+  .captureFacts div { grid-template-columns: minmax(0, 39%) minmax(0, 1fr); }
+  .captureFacts { font-size: var(--font-size-13); }
+}
+@media (min-width: 560px) and (max-height: 500px) {
+  .captureDialog:not(.captureFilters) .captureDialogScroll {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+    gap: var(--space-3);
+  }
+  .captureLarge { aspect-ratio: 16 / 9; }
+  .captureFacts { margin: 0; font-size: var(--font-size-13); }
+  .captureFacts div { grid-template-columns: minmax(0, 38%) minmax(0, 1fr); }
+}
+@container (max-width: 630px) {
+  .captureToolbar { padding: var(--space-3); gap: var(--space-2); }
+  .captureToolbar .captureActions { justify-content: space-between; width: 100%; }
+  .captureScroller { padding-inline: var(--space-3); }
+  .captureTile.isGroup { gap: var(--space-2); padding: var(--space-2); }
+  .captureStory > strong { font-size: var(--font-size-14); }
+  .captureCaption { padding-inline: var(--space-2); }
+  .captureCaption > span { font-size: var(--font-size-11); gap: var(--space-1); }
+  .captureCaption strong { font-size: var(--font-size-12); }
+}
+@container (max-width: 510px) {
+  .captureTile.isGroup {
+    display: grid;
+    grid-template-columns: minmax(0, 38%) minmax(0, 1fr);
+    grid-template-rows: repeat(3, minmax(0, 1fr));
+    row-gap: 0;
+  }
+  .captureTile.isGroup .captureFrame { grid-column: 1; grid-row: 1 / 4; width: 100%; }
+  .captureStory { display: contents; }
+  .captureStory time { align-self: end; }
+  .captureStats { align-self: start; }
+  .captureStrip { grid-column: 1 / -1; }
+  .captureStrip > span { width: 26%; }
+}
+@container (max-width: 360px) {
+  .captureActions [role="group"] button { padding-inline: var(--space-2); font-size: var(--font-size-12); gap: var(--space-1); }
+  .captureToolbar .pillButton { font-size: var(--font-size-12); padding-inline: var(--space-2); }
+  .captureTime, .captureEventBadge { font-size: var(--font-size-11); }
+  .captureStats, .captureStory time { font-size: var(--font-size-11); }
+}

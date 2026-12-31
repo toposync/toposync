@@ -31,7 +31,9 @@ export function EvidenceOverlay({ evidence, url, label, shown }: {
   </svg>;
 }
 
-export function StoredImageEvidence({ url, label, onError }: { url: string; label: string; onError?: () => void }) {
+export function StoredImageEvidence({ url, label, onError, hideEmptyMessage }: {
+  url: string; label: string; onError?: () => void; hideEmptyMessage?: boolean;
+}) {
   const [loaded, setLoaded] = useState<{ url: string; evidence: ImageEvidence | null; failed?: boolean } | null>(null);
   const [shown, setShown] = useState(true);
   const evidence = loaded?.url === url ? loaded.evidence : null;
@@ -61,7 +63,7 @@ export function StoredImageEvidence({ url, label, onError }: { url: string; labe
   return <>
     {evidence ? <EvidenceOverlay evidence={evidence} url={url} label={label} shown={shown} />
       : <img className="fullscreenImageViewerImage" src={url} alt={label} onError={onError} />}
-    {loaded?.url === url && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0,
+    {loaded?.url === url && (evidence || loaded.failed || !hideEmptyMessage) && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0,
       background: "rgba(0,0,0,.85)", color: "white", padding: 8, maxHeight: "30%", overflow: "auto" }}>
       {evidence ? <>
         <label><input type="checkbox" checked={shown} onChange={event => setShown(event.target.checked)} />

@@ -177,3 +177,77 @@ test("direct live camera links do not overwrite the remembered camera", async ({
   const rememberedLiveViewId = await page.evaluate(() => localStorage.getItem("toposync.streams.last_live_view_id.v1"));
   expect(rememberedLiveViewId).toBe("camera-b");
 });
+
+test("the same fixed interval reaches each activity view, the bell and the selected live camera", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 768 });
+  const requests = [];
+  const reads = [];
+  await page.route("**/api/pipelines/telemetry/all/captures?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    requests.push(Object.fromEntries(params));
+    return route.fulfill({ json: {
+      markers: [], groups: [], bins: Array(Number(params.get("bins"))).fill(0),
+      group_count: 0, earliest_ts: null, total: 0, next_cursor: null, partial: false,
+    } });
+  });
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith("/api/notifications/count")) reads.push(Object.fromEntries(url.searchParams));
+  });
+  await page.goto("/");
+  await selectRenderMode(page, "Captures");
+  const period = page.locator(".activityPeriod");
+  await period.click();
+  const dialog = page.getByRole("dialog", { name: "Period" });
+  await dialog.getByRole("combobox").selectOption("custom");
+  const dates = dialog.locator("input[type=date]");
+  const clocks = dialog.locator("input[type=time]");
+  for (const date of await dates.all()) await date.fill("2026-12-16");
+  await clocks.first().fill("12:00");
+  await clocks.last().fill("11:00");
+  await dialog.locator(".primaryButton").click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await clocks.last().fill("13:00");
+  const start = await page.evaluate(() => new Date(2026, 11, 16, 12).getTime() / 1000);
+  await dialog.locator(".primaryButton").click();
+  await expect(period).toBeFocused();
+  const interval = { created_after: String(start), created_before: String(start + 3600) };
+  await expect.poll(() => reads.at(-1)).toMatchObject(interval);
+  const check = async extra => expect.poll(() => requests).toContainEqual(expect.objectContaining({ ...interval, ...extra }));
+  await check({ mode: "items" });
+  await selectRenderMode(page, "Timeline");
+  await check({ mode: "groups" });
+  await selectRenderMode(page, "Metrics");
+  await check({ mode: "bins" });
+  await selectRenderMode(page, "2D (Plan)");
+  await check({ mode: "spatial" });
+  await selectRenderMode(page, "Camera Grid");
+  await expect(page.getByText("Live video", { exact: true })).toBeVisible();
+  await check({ mode: "cameras" });
+  requests.length = 0;
+  await selectRenderMode(page, "Live Camera");
+  await check({ mode: "cameras", camera_id: "front" });
+  await page.getByRole("button", { name: "Capture history" }).click();
+  await check({ mode: "groups", camera_id: "front" });
+  expect(requests.every(item => item.camera_id === "front")).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(/\/cameras\/live\/camera-a$/);
+  await selectRenderMode(page, "Timeline");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "View: Timeline" })).toBeVisible();
+  await expect(period).toHaveAccessibleName(/Last hour/);
+});
+
+test("a device clock running behind does not silently drop new captures", async ({ page }) => {
+  const now = Date.parse("2026-12-16T12:15:00Z");
+  await page.clock.setFixedTime(new Date(now - 600_000));
+  await page.route("**/api/auth/status", route => route.fulfill({ json: {
+    mode: "bypass", authenticated: true, requires_setup: false, server_time: now / 1000,
+  } }));
+  await page.addInitScript(() => localStorage.setItem("toposync.render_mode.v1", "captures"));
+  const query = page.waitForRequest("**/api/pipelines/telemetry/all/captures?*");
+  await page.goto("/");
+  const params = new URL((await query).url()).searchParams;
+  expect(Number(params.get("created_after"))).toBe(now / 1000 - 3600);
+  expect(Number(params.get("created_before"))).toBe(now / 1000);
+});

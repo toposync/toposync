@@ -65,6 +65,7 @@ async function installPipelineEditorFixture(page) {
         return state.storageError ? fail("Storage unavailable") : json(state.storage);
       }
       if (path.endsWith("/stats")) return json({ node_outputs: {} });
+      if (path === "/api/pipelines/telemetry/all/captures") return json({ total: 0, group_count: 0, bins: [], markers: [], groups: [], next_cursor: null, partial: false, earliest_ts: null });
       if (path.endsWith("/telemetry/image-markers")) return json({ markers: [] });
       if (path.endsWith("/telemetry/numeric")) return json({ series: [], points: [], histogram_bins: [] });
       if (path === "/api/notifications/stream") return route.fulfill({ contentType: "text/event-stream", body: "" });

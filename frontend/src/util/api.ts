@@ -137,8 +137,9 @@ export type AuthUser = {
 };
 
 export type AuthStatus = {
+  server_time?: number;
   suspended_activities?: boolean;
-  editor_access?: { composition: boolean; settings_panels: string[] } | null;
+  editor_access?: { composition: boolean; pipelines_read?: boolean; settings_panels: string[] } | null;
   desktop_channel?: "preview" | null;
   mode: "enforced" | "bypass" | string;
   requires_setup: boolean;
@@ -831,15 +832,21 @@ export type NotificationSearchStatus = {
 
 export type NotificationsPage = {
   search?: NotificationSearchStatus;
-  notifications: Notification[];
+  notifications: ReadableNotification[];
+  ongoing?: ReadableNotification[];
+  ongoing_truncated?: boolean;
   next_cursor: number | null;
 };
+
+export type ReadableNotification = Notification & { viewed?: boolean; seq?: number };
 
 export type NotificationPriority = "low" | "medium" | "high";
 
 export type NotificationsListParams = {
   createdAfter?: number;
   createdBefore?: number;
+  automaticRuleId?: string;
+  includeOngoing?: boolean;
   historyEndpoint?: string;
   dataFilter?: Record<string, string>;
   semantic?: boolean | "visual";
@@ -856,6 +863,8 @@ export type AbortableRequestOptions = {
 };
 
 export type NotificationsCount = {
+  through_seq?: number;
+  selection_revision?: string;
   total: number;
   by_priority: { low: number; medium: number; high: number };
   unread_total: number;
@@ -1730,6 +1739,21 @@ export function searchGeographicPlaces(query: string, language: string, signal: 
   return requestJson("/api/maps/search", { ...jsonRequest("POST", { query, language }), signal }, "Failed to search address");
 }
 
+export type NotificationSelection = Pick<NotificationsListParams,
+  "priorities" | "types" | "dataFilter" | "query" | "createdAfter" | "createdBefore" | "automaticRuleId"
+>;
+
+export function appendNotificationSelection(params: URLSearchParams, filter: NotificationSelection): void {
+  if (filter.createdAfter != null) params.set("created_after", String(filter.createdAfter));
+  if (filter.createdBefore != null) params.set("created_before", String(filter.createdBefore));
+  if (filter.automaticRuleId) params.set("automatic_rule_id", filter.automaticRuleId);
+  for (const priority of filter.priorities ?? []) params.append("priority", priority);
+  for (const type of filter.types ?? []) if (type.trim()) params.append("type", type.trim());
+  if (Object.keys(filter.dataFilter ?? {}).length) params.set("data_filter", JSON.stringify(filter.dataFilter));
+  const query = filter.query?.trim();
+  if (query) params.set("query", query);
+}
+
 export async function listNotifications(
   paramsOrBefore: NotificationsListParams | number | null = null,
   limit = 40,
@@ -1744,18 +1768,12 @@ export async function listNotifications(
   const params = new URLSearchParams(scopedQuery);
   if (endpoint) params.set("mode", listParams.semantic === "visual" ? "visual" : listParams.semantic ? "text" : "literal");
   if (listParams.before != null) params.set("before", String(listParams.before));
-  if (listParams.createdAfter != null) params.set("created_after", String(listParams.createdAfter));
-  if (listParams.createdBefore != null) params.set("created_before", String(listParams.createdBefore));
+  if (listParams.includeOngoing && listParams.before == null && listParams.createdAfter != null && !endpoint) {
+    params.set("include_ongoing", "true");
+  }
   params.set("limit", String(listParams.limit ?? limit));
-  for (const priority of listParams.priorities ?? []) {
-    params.append("priority", priority);
-  }
-  for (const type of listParams.types ?? []) {
-    if (type.trim()) params.append("type", type.trim());
-  }
-  if (Object.keys(listParams.dataFilter ?? {}).length) params.set("data_filter", JSON.stringify(listParams.dataFilter));
-  const query = String(listParams.query ?? "").trim();
-  if (query) params.set("query", query);
+  appendNotificationSelection(params, listParams);
+  const query = listParams.query?.trim();
   if (listParams.semantic === "visual" && query) params.set("mode", "visual");
   const path = scopedPath || (listParams.semantic && query ? "/api/ai/history/search" : "/api/notifications");
   const res = await fetchToposync(`${path}?${params.toString()}`, { signal: listParams.signal });
@@ -1765,11 +1783,18 @@ export async function listNotifications(
   }
   if (!res.ok) throw new Error(`Failed to list notifications: ${res.status}`);
   const body = (await res.json()) as NotificationsPage;
-  return { notifications: body.notifications ?? [], next_cursor: body.next_cursor ?? null, search: body.search };
+  return {
+    notifications: body.notifications ?? [], next_cursor: body.next_cursor ?? null, search: body.search,
+    ongoing: body.ongoing, ongoing_truncated: body.ongoing_truncated,
+  };
 }
 
-export async function getNotificationsCount(options: AbortableRequestOptions = {}): Promise<NotificationsCount> {
-  const res = await fetchToposync("/api/notifications/count", { signal: options.signal });
+export async function getNotificationsCount(
+  options: NotificationSelection & AbortableRequestOptions = {},
+): Promise<NotificationsCount> {
+  const params = new URLSearchParams({ include_through_seq: "true" });
+  appendNotificationSelection(params, options);
+  const res = await fetchToposync(`/api/notifications/count?${params}`, { signal: options.signal, cache: "no-store" });
   if (!res.ok) throw new Error(`Failed to count notifications: ${res.status}`);
   const body = (await res.json()) as Partial<NotificationsCount>;
   const by = body.by_priority ?? { low: 0, medium: 0, high: 0 };
@@ -1777,6 +1802,9 @@ export async function getNotificationsCount(options: AbortableRequestOptions = {
   const total = typeof body.total === "number" ? body.total : 0;
   const unreadTotal = typeof body.unread_total === "number" ? body.unread_total : total;
   return {
+    through_seq: Number.isSafeInteger(body.through_seq) ? body.through_seq : undefined,
+    selection_revision: typeof body.selection_revision === "string" && /^[0-9a-f]{64}$/.test(body.selection_revision)
+      ? body.selection_revision : undefined,
     total,
     by_priority: {
       low: typeof by.low === "number" ? by.low : 0,
@@ -1792,26 +1820,23 @@ export async function getNotificationsCount(options: AbortableRequestOptions = {
   };
 }
 
-export async function markNotificationsViewed(): Promise<NotificationsCount> {
-  const res = await fetchToposync("/api/notifications/viewed", { method: "POST" });
+export class NotificationSelectionChanged extends Error {}
+
+// A distinct endpoint prevents an older server ignoring the filter and marking the entire history.
+export async function markNotificationsViewed(
+  selection: { notificationId: string } | { filter: NotificationSelection; throughSequence: number; selectionRevision: string },
+): Promise<void> {
+  const params = new URLSearchParams();
+  if ("notificationId" in selection) {
+    params.set("notification_id", selection.notificationId);
+  } else {
+    appendNotificationSelection(params, selection.filter);
+    params.set("through_seq", String(selection.throughSequence));
+    params.set("selection_revision", selection.selectionRevision);
+  }
+  const res = await fetchToposync(`/api/notifications/viewed/selection?${params}`, { method: "POST" });
+  if (res.status === 409 && "selectionRevision" in selection) throw new NotificationSelectionChanged();
   if (!res.ok) throw new Error(`Failed to mark notifications viewed: ${res.status}`);
-  const body = (await res.json()) as Partial<NotificationsCount>;
-  const by = body.by_priority ?? { low: 0, medium: 0, high: 0 };
-  const unreadBy = body.unread_by_priority ?? { low: 0, medium: 0, high: 0 };
-  return {
-    total: typeof body.total === "number" ? body.total : 0,
-    by_priority: {
-      low: typeof by.low === "number" ? by.low : 0,
-      medium: typeof by.medium === "number" ? by.medium : 0,
-      high: typeof by.high === "number" ? by.high : 0,
-    },
-    unread_total: typeof body.unread_total === "number" ? body.unread_total : 0,
-    unread_by_priority: {
-      low: typeof unreadBy.low === "number" ? unreadBy.low : 0,
-      medium: typeof unreadBy.medium === "number" ? unreadBy.medium : 0,
-      high: typeof unreadBy.high === "number" ? unreadBy.high : 0,
-    },
-  };
 }
 
 export async function getNotification(
@@ -2265,6 +2290,8 @@ export async function getPipelineTelemetryImageMarkers(
 
 export async function getPipelinesTelemetryNumericOverview(
   options?: {
+    createdAfter?: number;
+    createdBefore?: number;
     metricIds?: string[];
     pipelineNames?: string[];
     pointLimit?: number;
@@ -2291,6 +2318,8 @@ export async function getPipelinesTelemetryNumericOverview(
   if (Number.isFinite(options?.windowSeconds) && (options?.windowSeconds ?? 0) > 0) {
     params.set("window_seconds", String(Math.max(1, Math.floor(options?.windowSeconds ?? 0))));
   }
+  if (Number.isFinite(options?.createdAfter)) params.set("created_after", String(options?.createdAfter));
+  if (Number.isFinite(options?.createdBefore)) params.set("created_before", String(options?.createdBefore));
   const res = await fetchToposync(`/api/pipelines/telemetry/all/numeric?${params.toString()}`, {
     signal: options?.signal,
   });

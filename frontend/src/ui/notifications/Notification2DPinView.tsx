@@ -33,7 +33,9 @@ export function Notification2DPinView({ screenX, screenY, priority, closed, trai
   const reactId = useId();
   const gradId = `n2dp-grad-${reactId.replace(/:/g, "")}`;
 
-  const trailPath = (trails ?? (trail ? [trail] : []))
+  const segments = trails ?? (trail ? [trail] : []);
+  const isolated = segments.length > 1 ? segments.filter(segment => segment.length === 1) : [];
+  const trailPath = segments
     .filter(segment => segment.length >= 2)
     .map(segment => segment.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" "))
     .join(" ");
@@ -42,13 +44,14 @@ export function Notification2DPinView({ screenX, screenY, priority, closed, trai
     <>
       {[...(companions || []), ...(image ? [{ screenX, screenY, image }] : [])].map((item, index) =>
         <img key={index} className="activityMapImage" src={item.image.url} alt="" style={{ left: item.screenX, top: item.screenY, transform: `translate(${-item.image.anchor[0] * 100}%, ${-item.image.anchor[1] * 100}%)` }} />)}
-      {trailPath ? (
+      {trailPath || isolated.length ? (
         <svg
           className="notification2dTrail"
           aria-hidden="true"
           style={{ ["--notification2d-trail-color" as string]: color }}
         >
-          <path d={trailPath} />
+          {trailPath && <path d={trailPath} />}
+          {isolated.map(([point], index) => <circle key={index} cx={point.x} cy={point.y} r={4} fill={color} />)}
         </svg>
       ) : null}
       {!image && <div

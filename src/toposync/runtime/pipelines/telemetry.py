@@ -13,7 +13,7 @@ from array import array
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import AbstractSet, Any, Callable, Iterator
 
 
 METRIC_MOTION_SCORE = "motion.score"
@@ -183,6 +183,8 @@ class _NumericMetricSeries:
         now_s: float | None = None,
         max_points: int | None = None,
         window_seconds: int | None = None,
+        created_after: float | None = None,
+        created_before: float | None = None,
         cancel_check: CancelCheck | None = None,
     ) -> dict[str, Any]:
         _check_cancelled(cancel_check)
@@ -216,6 +218,11 @@ class _NumericMetricSeries:
                 _check_cancelled(cancel_check)
             bucket_number = int(self._bucket_ids[idx])
             if bucket_number < min_bucket:
+                continue
+            start = bucket_number * self.spec.bucket_seconds
+            if created_after is not None and start < created_after:
+                continue
+            if created_before is not None and start >= created_before:
                 continue
             count = int(self._counts[idx])
             if count <= 0:
@@ -278,6 +285,18 @@ class _NumericMetricSeries:
             "total_avg": float(total_avg),
             "updated_at": float(self.updated_at or 0.0),
         }
+
+
+def capture_world(value: Any, fallback: str = "") -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    composition = value.get("composition_id") or value.get("compositionId") or fallback
+    if not isinstance(composition, str) or not 0 < len(composition.strip()) <= 512:
+        return None
+    x, z = value.get("x"), value.get("z")
+    if any(type(n) not in (int, float) or not -1e10 < n < 1e10 for n in (x, z)):
+        return None
+    return {"composition_id": composition.strip(), "x": x, "z": z}
 
 
 class PipelineTelemetryStore:
@@ -458,6 +477,9 @@ class PipelineTelemetryStore:
         event_id: str | None = None,
         event_code: str | None = None,
         tracking_id: str | None = None,
+        camera_id: str | None = None,
+        world: dict[str, Any] | None = None,
+        capture_evidence: dict[str, Any] | None = None,
     ) -> bool:
         if self.max_image_markers_per_pipeline <= 0 or self.max_image_pipelines <= 0:
             return False
@@ -524,12 +546,22 @@ class PipelineTelemetryStore:
         event = str(event_id or "").strip()
         if event:
             marker["event_id"] = event
+            if isinstance(capture_evidence, dict):
+                instance = capture_evidence.get("capture_instance")
+                generation = capture_evidence.get("generation")
+                if (isinstance(instance, str) and 0 < len(instance) <= 256
+                        and type(generation) is int and 0 <= generation < 2**63):
+                    marker["event_origin"] = f"{generation}:{instance}"
         code = str(event_code or "").strip()
         if code:
             marker["event_code"] = code
         tracking = str(tracking_id or "").strip()
         if tracking:
             marker["tracking_id"] = tracking
+        if isinstance(camera_id, str) and 0 < len(camera_id.strip()) <= 512 and camera_id != "no_camera":
+            marker["camera_id"] = camera_id.strip()
+        if position := capture_world(world):
+            marker["world"] = position
         markers.append(marker)
         self._image_pipeline_updated_at[pipeline] = timestamp
         self._dirty = True
@@ -606,6 +638,8 @@ class PipelineTelemetryStore:
         *,
         aggregation: str = "max",
         pipeline_names: list[str] | tuple[str, ...] | set[str] | None = None,
+        created_after: float | None = None,
+        created_before: float | None = None,
         now_s: float | None = None,
         max_points: int | None = None,
         window_seconds: int | None = None,
@@ -629,8 +663,16 @@ class PipelineTelemetryStore:
         if mode != "max":
             raise ValueError(f"unsupported aggregation: {aggregation}")
 
-        snapshots: list[dict[str, Any]] = []
-        pipeline_names: set[str] = set()
+        # Keep only the winning point in each time bucket. Downsample after
+        # aggregation so the limit cannot change the winner or the totals.
+        winners: dict[float, tuple[tuple[float, float, int, str, str], dict[str, Any]]] = {}
+        included_pipelines: set[str] = set()
+        series_count = 0
+        updated_at = 0.0
+        bucket_seconds = 0
+        effective_window_seconds = 0
+        histogram_min = histogram_max = 0.0
+        histogram_bins: list[int] = []
         candidate_keys = list(self._numeric_keys_by_metric.get(metric, {}).keys())
         for index, key in enumerate(candidate_keys):
             if index % 16 == 0:
@@ -643,125 +685,75 @@ class PipelineTelemetryStore:
                 continue
             snapshot = series.snapshot(
                 now_s=now_s,
-                max_points=max_points,
+                max_points=None,
                 window_seconds=window_seconds,
+                created_after=created_after,
+                created_before=created_before,
                 cancel_check=cancel_check,
             )
-            snapshot["pipeline_name"] = pipeline_name
-            snapshot["node_id"] = node_id
-            snapshots.append(snapshot)
-            pipeline_names.add(pipeline_name)
+            included_pipelines.add(pipeline_name)
+            updated_at = max(updated_at, snapshot["updated_at"])
+            bucket_seconds = max(bucket_seconds, snapshot["bucket_seconds"])
+            effective_window_seconds = max(effective_window_seconds, snapshot["window_seconds"])
 
-        if not snapshots:
-            return None
+            # The histogram represents all observations, including the other series.
+            bins = snapshot["histogram_bins"]
+            if series_count == 0:
+                histogram_min = snapshot["histogram_min"]
+                histogram_max = snapshot["histogram_max"]
+                histogram_bins = [0] * len(bins)
+            if (len(bins) != len(histogram_bins) or snapshot["histogram_min"] != histogram_min
+                    or snapshot["histogram_max"] != histogram_max):
+                histogram_bins = []
+            else:
+                for bin_index, value in enumerate(bins):
+                    histogram_bins[bin_index] += value
+            series_count += 1
 
-        first = snapshots[0]
-        histogram_min = float(first.get("histogram_min") or 0.0)
-        histogram_max = float(first.get("histogram_max") or 0.0)
-        histogram_bins_source = first.get("histogram_bins")
-        compatible_histograms = isinstance(histogram_bins_source, list)
-        histogram_bins = [0] * (len(histogram_bins_source) if compatible_histograms else 0)
-        if compatible_histograms:
-            for index, snapshot in enumerate(snapshots):
-                if index % 16 == 0:
-                    _check_cancelled(cancel_check)
-                bins = snapshot.get("histogram_bins")
-                if (
-                    not isinstance(bins, list)
-                    or len(bins) != len(histogram_bins)
-                    or float(snapshot.get("histogram_min") or 0.0) != histogram_min
-                    or float(snapshot.get("histogram_max") or 0.0) != histogram_max
-                ):
-                    compatible_histograms = False
-                    histogram_bins = []
-                    break
-                for index, value in enumerate(bins):
-                    histogram_bins[index] += max(0, int(value or 0))
-
-        points_by_bucket: dict[float, list[dict[str, Any]]] = {}
-        updated_at = 0.0
-        bucket_seconds = 0
-        effective_window_seconds = 0
-
-        for snapshot_index, snapshot in enumerate(snapshots):
-            if snapshot_index % 16 == 0:
-                _check_cancelled(cancel_check)
-            updated_at = max(updated_at, float(snapshot.get("updated_at") or 0.0))
-            bucket_seconds = max(bucket_seconds, int(snapshot.get("bucket_seconds") or 0))
-            effective_window_seconds = max(effective_window_seconds, int(snapshot.get("window_seconds") or 0))
-            raw_points = snapshot.get("points")
-            if not isinstance(raw_points, list):
-                continue
-            for point_index, point in enumerate(raw_points):
+            for point_index, point in enumerate(snapshot["points"]):
                 if point_index % 256 == 0:
                     _check_cancelled(cancel_check)
-                if not isinstance(point, dict):
+                start = point["bucket_start_s"]
+                if start <= 0 or not math.isfinite(start):
                     continue
-                bucket_start_s = float(point.get("bucket_start_s") or 0.0)
-                if not math.isfinite(bucket_start_s) or bucket_start_s <= 0.0:
-                    continue
-                item = {
-                    "bucket_start_s": bucket_start_s,
-                    "count": max(0, int(point.get("count") or 0)),
-                    "min": float(point.get("min") or 0.0),
-                    "max": float(point.get("max") or 0.0),
-                    "avg": float(point.get("avg") or 0.0),
-                    "pipeline_name": str(snapshot.get("pipeline_name") or ""),
-                    "node_id": str(snapshot.get("node_id") or ""),
-                }
-                points_by_bucket.setdefault(bucket_start_s, []).append(item)
+                rank = (point["avg"], point["max"], point["count"], pipeline_name, node_id)
+                if start not in winners or rank > winners[start][0]:
+                    winners[start] = rank, point
+
+        if not series_count:
+            return None
 
         aggregated_points: list[dict[str, Any]] = []
         total_count = 0
         total_sum = 0.0
         total_min: float | None = None
         total_max: float | None = None
-        sorted_bucket_starts = sorted(points_by_bucket.keys())
         _check_cancelled(cancel_check)
-        for bucket_index, bucket_start_s in enumerate(sorted_bucket_starts):
-            if bucket_index % 256 == 0:
+        for index, start in enumerate(sorted(winners)):
+            if index % 256 == 0:
                 _check_cancelled(cancel_check)
-            candidates = points_by_bucket[bucket_start_s]
-            if not candidates:
-                continue
-            winner = max(
-                candidates,
-                key=lambda item: (float(item["avg"]), float(item["max"]), int(item["count"]), str(item["pipeline_name"]), str(item["node_id"])),
-            )
-            count = max(0, int(winner["count"]))
-            min_value = float(winner["min"])
-            max_value = float(winner["max"])
-            avg_value = float(winner["avg"])
-            aggregated_points.append(
-                {
-                    "bucket_start_s": bucket_start_s,
-                    "count": count,
-                    "min": min_value,
-                    "max": max_value,
-                    "avg": avg_value,
-                }
-            )
-            total_count += count
-            total_sum += avg_value * float(max(1, count))
-            if total_min is None or min_value < total_min:
-                total_min = min_value
-            if total_max is None or max_value > total_max:
-                total_max = max_value
+            winner = winners[start][1]
+            aggregated_points.append(winner)
+            total_count += winner["count"]
+            total_sum += winner["avg"] * winner["count"]
+            if total_min is None or winner["min"] < total_min:
+                total_min = winner["min"]
+            if total_max is None or winner["max"] > total_max:
+                total_max = winner["max"]
 
         if max_points is not None:
             cap = max(1, int(max_points))
-            if len(aggregated_points) > cap:
-                step = max(1, len(aggregated_points) // cap)
-                sampled = aggregated_points[::step]
-                if sampled and sampled[-1] != aggregated_points[-1]:
-                    sampled.append(aggregated_points[-1])
-                aggregated_points = sampled[-cap:]
+            last = len(aggregated_points) - 1
+            if cap == 1:
+                aggregated_points = aggregated_points[-1:]
+            elif last >= cap:
+                aggregated_points = [aggregated_points[i * last // (cap - 1)] for i in range(cap)]
 
         return {
             "metric_id": metric,
             "aggregation": mode,
-            "pipeline_count": len(pipeline_names),
-            "series_count": len(snapshots),
+            "pipeline_count": len(included_pipelines),
+            "series_count": series_count,
             "window_seconds": int(effective_window_seconds),
             "bucket_seconds": int(bucket_seconds),
             "histogram_min": histogram_min,
@@ -828,6 +820,16 @@ class PipelineTelemetryStore:
                 break
         out.reverse()
         return out
+
+    def capture_sources(
+        self, pipeline_names: AbstractSet[str],
+    ) -> Iterator[tuple[str, tuple[dict[str, Any], ...], bool, bool]]:
+        # Marker dictionaries are immutable after insertion. Freeze each deque
+        # separately so an incoming frame cannot invalidate a worker's iterator.
+        for name, markers in tuple(self._image_markers_by_pipeline.items()):
+            if not pipeline_names or name in pipeline_names:
+                snapshot = tuple(markers)
+                yield name, snapshot, self._pipeline_markers_are_ordered(name), len(snapshot) == markers.maxlen
 
     def list_all_image_markers(
         self,
@@ -1092,7 +1094,13 @@ def _write_persisted_view_atomic(
 
 def _write_persisted_payload(writer: _PersistWriter, view: _TelemetryPersistenceView, *, include_hist: bool) -> None:
     writer.u32(4)  # payload version
-    flags = 1 if include_hist else 0
+    # Version 4 readers ignore the optional trailer following all marker records.
+    include_origins = any(
+        "camera_id" in marker or "event_origin" in marker or "world" in marker
+        for _, markers in view.image_markers
+        for marker in markers
+    )
+    flags = (1 if include_hist else 0) | (2 if include_origins else 0)
     writer.u32(flags)
     writer.f64(float(view.captured_at or 0.0))
 
@@ -1159,6 +1167,18 @@ def _write_persisted_payload(writer: _PersistWriter, view: _TelemetryPersistence
             writer.text(str(marker.get("event_id") or ""))
             writer.text(str(marker.get("event_code") or ""))
             writer.text(str(marker.get("tracking_id") or ""))
+
+    if not include_origins:
+        return
+    for _, markers in image_items:
+        for marker in markers:
+            writer.text(marker.get("event_origin") or "")
+            writer.text(marker.get("camera_id") or "")
+            point = marker.get("world")
+            writer.text(point["composition_id"] if point else "")
+            if point:
+                writer.f64(point["x"])
+                writer.f64(point["z"])
 
 
 def _decode_persisted_payload(
@@ -1369,6 +1389,7 @@ def _load_persisted_payload_into_store(store: PipelineTelemetryStore, payload: b
     max_image_pipelines = max(0, int(store.max_image_pipelines))
     max_markers_per_pipeline = max(0, int(store.max_image_markers_per_pipeline))
     imported_pipelines = 0
+    origin_blocks: list[tuple[str, int]] = []
     for _ in range(max(0, image_pipeline_count)):
         pipeline_name = store._sanitize_pipeline_name(reader.text())
         marker_count = int(reader.u32())
@@ -1381,6 +1402,8 @@ def _load_persisted_payload_into_store(store: PipelineTelemetryStore, payload: b
         if should_store and pipeline_name not in store._image_markers_by_pipeline:
             store._image_markers_by_pipeline[pipeline_name] = deque(maxlen=max_markers_per_pipeline)
             store._image_pipeline_markers_ordered[pipeline_name] = True
+        # Never shift provenance between files if a corrupt record has been skipped.
+        origin_blocks.append((pipeline_name if should_store else "", marker_count))
         max_ts = 0.0
         for _ in range(max(0, marker_count)):
             ts = reader.f64()
@@ -1407,6 +1430,8 @@ def _load_persisted_payload_into_store(store: PipelineTelemetryStore, payload: b
                     event_code = _sanitize_marker_text(reader.text())
                 tracking_id = _sanitize_marker_text(reader.text())
 
+            if not rel_path or not node_id:
+                origin_blocks[-1] = ("", marker_count)
             if should_store and rel_path and node_id:
                 markers = store._image_markers_by_pipeline[pipeline_name]
                 if store._pipeline_markers_are_ordered(pipeline_name):
@@ -1448,6 +1473,28 @@ def _load_persisted_payload_into_store(store: PipelineTelemetryStore, payload: b
                         max_ts = ts
             store._image_pipeline_updated_at[pipeline_name] = max_ts
             imported_pipelines += 1
+
+    if flags & 2:
+        for pipeline_name, count in origin_blocks:
+            # A reduced retention limit keeps the newest suffix of each deque.
+            markers = store._image_markers_by_pipeline.get(pipeline_name, ())
+            retained = iter(markers)
+            for index in range(count):
+                event_origin = reader.text(max_size=2048)
+                camera_id = reader.text(max_size=2048)
+                composition_id = reader.text(max_size=2048)
+                point = None
+                if composition_id:
+                    point = capture_world({"composition_id": composition_id, "x": reader.f64(), "z": reader.f64()})
+                if index < count - len(markers):
+                    continue
+                marker = next(retained)
+                if event_origin:
+                    marker["event_origin"] = event_origin
+                if camera_id:
+                    marker["camera_id"] = camera_id
+                if point:
+                    marker["world"] = point
 
     store.mark_clean()
 

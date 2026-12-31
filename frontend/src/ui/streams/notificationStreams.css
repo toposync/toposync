@@ -1,0 +1,157 @@
+.streamsGrid.isFocused {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+}
+
+.streamsGrid.isFocused:has(> :only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.streamsFocusedLabel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  font-size: var(--font-size-13);
+}
+
+.streamsFocusedLabel strong {
+  flex: none;
+  color: var(--accent);
+}
+
+.streamsFocusedLabel span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.streamsPlaybackRetry {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: 2px var(--space-2);
+  color: var(--color-warning);
+  font-size: var(--font-size-13);
+}
+
+.streamsPlaybackRetry .chipButton {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: 44px;
+}
+
+.streamsPlaybackRetry .chipButton:disabled { opacity: .65; cursor: wait; }
+
+.streamsTile.isUnavailable {
+  justify-content: center;
+}
+
+.streamsTile.isUnavailable > .streamsPlayerFrame { display: none; }
+
+.streamsGrid.isFocused .streamsTile[role="status"] {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: var(--space-3);
+}
+
+@media (min-width: 721px) {
+  .screenRoot > .streamsRoot:has(~ .overlayLeft.isOpen.isVisible) {
+    left: var(--notification-rail-width);
+    width: auto;
+  }
+}
+
+@media (max-width: 720px) {
+  .streamsGrid.isFocused {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* In portrait, the top bar and pager must leave the first and last camera operable. */
+@media (max-width: 720px) {
+  .screenRoot:has(> .streamsRoot:not(.isEmbedded)) {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .screenRoot:has(> .streamsRoot:not(.isEmbedded)) > .overlayTopRight.isVisible {
+    position: relative;
+    inset: auto;
+    grid-area: 1 / 1;
+    justify-self: end;
+    margin: 10px max(10px, env(safe-area-inset-right));
+  }
+  .screenRoot > .streamsRoot:not(.isEmbedded) {
+    grid-area: 2 / 1;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .streamsRoot > .streamsHud.isVisible {
+    position: relative;
+    grid-area: 2 / 1;
+    inset: auto;
+    flex-direction: row;
+    gap: 4px;
+    margin: 4px auto max(4px, env(safe-area-inset-bottom));
+  }
+  .streamsRoot .streamsHudGroup { flex: 1; padding: 2px; }
+  .streamsRoot .streamsHudModeButton.chipButton { min-width: 44px; padding-inline: 6px; }
+  .streamsRoot .streamsHudPageLabel { min-width: 0; }
+  .streamsRoot .streamsHudNavButton.iconButton,
+  .streamsRoot .streamsHudModeButton.chipButton,
+  .streamsPtzOverlay .streamsPtzCloseButton.iconButton,
+  .streamsGrid .streamsTileOverlayButton.iconButton {
+    flex-shrink: 0;
+    width: 44px;
+    height: 44px;
+  }
+  .streamsPtzOverlay { width: 338px; }
+  .streamsPtzOverlay .streamsPtzSide { min-width: 0; flex: 1; }
+  .streamsRoot > .streamsGrid:not(.is1x1) {
+    position: relative;
+    grid-area: 1 / 1;
+    grid-template-rows: none;
+    grid-auto-rows: minmax(150px, 1fr);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .streamsGrid .streamsTileEmpty { display: none; }
+  .streamsGrid .streamsTileOverlay {
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px;
+    border-radius: 16px;
+  }
+  .streamsGrid .streamsTileOverlayLeft, .streamsGrid .streamsTileOverlayActions { max-width: 100%; }
+  .streamsGrid .streamsTileOverlayActions:has(.streamsTileVariantControl button) { gap: 2px; }
+  .streamsGrid .streamsTileVariantSelect { min-width: 0; height: 44px; padding-inline: 6px; }
+  .streamsGrid .streamsTileOverlay:has(+ .streamsTileOverlayHint) { top: calc(50% - 18px); }
+  .screenRoot > .streamsRoot .streamsTileOverlayHint { bottom: 3px; }
+}
+
+/* Keep the source picker readable even with the additional save-as-default button. */
+@media (max-width: 375px) {
+  .streamsRoot > .streamsGrid:not(.is1x1) { grid-auto-rows: minmax(162px, 1fr); }
+  .streamsGrid .streamsTileOverlay:has(.streamsTileVariantControl) {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(44px, 1fr));
+    width: calc(100% - 16px);
+    justify-items: center;
+  }
+  .streamsGrid .streamsTileOverlayActions:has(.streamsTileVariantControl) { display: contents; }
+  .streamsGrid .streamsTileOverlayLeft {
+    grid-column: 1 / 3;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px 6px;
+  }
+  .streamsGrid .streamsTileOverlayMeta { grid-column: 2; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .streamsGrid .streamsTileVariantControl { grid-area: 1 / 3 / 2 / 6; }
+  .streamsGrid .streamsTileOverlay:has(+ .streamsTileOverlayHint) { top: calc(50% - 24px); }
+}

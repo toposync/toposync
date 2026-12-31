@@ -1,16 +1,22 @@
 const { test, expect } = require("@playwright/test");
 const { openAutomaticComponent } = require("./fixtures/automatic");
+const { deferred } = require("./fixtures/composition");
 const fs = require("node:fs");
 const path = require("node:path");
 
 const identifier = "a".repeat(64);
-const fallbackImage = Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v89WAAAAA==", "base64");
+// Two synthetic, transparent 80 × 120 silhouettes keep group overlays and
+// their anchors visible in screenshots without requiring any camera footage.
+const fallbackImages = [
+  "UklGRpAAAABXRUJQVlA4TIMAAAAvT8AdEDVAbBvJkZT4xX87pTrz/kvFjP5PwD4gb/c/AK+XebbI8y0mO8w2mOaZp0l8bjKfmdTnJffb3DB7XoPsmQ2x5zbA8LEVhlYZWWlgvYfWfWD9F/YF3Kttnu0xWWGaZx4mkySVI5cimSGbID0nP2Xjc7EzYevzsPdVs/k1s/sfOQA=",
+  "UklGRpAAAABXRUJQVlA4TIQAAAAvT8AdEAaIbSM5kkK/7G+nVGfef6loFe//BOwD8nb/A/B6mWeLPN9issNsg2meeZrE5ybzmUl9XnK/zQ2z5zXIntkQe24DDB9bYWiVkZUG1nto3QfWf2FfwL3a5tkekxWmeeZhMklSOXIpkhmyCdJz8lM2Phc7E7Y+D3tfNZtfM7v/kQM=",
+].map(value => Buffer.from(value, "base64"));
 const sources = process.env.TOPOSYNC_CAPTURE_FIXTURES ? JSON.parse(fs.readFileSync(process.env.TOPOSYNC_CAPTURE_FIXTURES, "utf8")) : null;
 
 async function fixture(page, rate, group, { locale = "en", partial = false } = {}) {
   const writes = [];
   const expiry = Date.now() / 1000 + 3600;
-  const record = { id: "capture-notice", type: "occurrences.activity", title: "Saved event images", priority: "high", updatedAt: new Date().toISOString(), payload: { occurrence_id: identifier } };
+  const record = { id: "capture-notice", type: "occurrences.activity", title: "Saved event images", createdAt: new Date().toISOString(), viewed: true, priority: "high", updatedAt: new Date().toISOString(), payload: { occurrence_id: identifier } };
   const images = Array.from({ length: rate * 4 }, (_, index) => ({
     id: String(index), sequence: index + 1, evidence_id: String(index), participant_id: "first",
     camera_id: "offline", source_id: "saved", clock_domain: "fixture", observed_at: index / rate,
@@ -45,22 +51,26 @@ async function fixture(page, rate, group, { locale = "en", partial = false } = {
   await page.route("**/api/settings", route => route.fulfill({ json: { core: {}, extensions: {} } }));
   await page.route("**/api/settings/diagnostics", route => route.fulfill({ json: { state: "ok", can_manage: true } }));
   await page.route("**/api/extensions", route => route.fulfill({ json: [] }));
+  await page.route("**/api/pipelines/telemetry/all/captures?*", route => route.fulfill({ json: {
+    total: 0, group_count: 0, groups: [], markers: [], bins: [], partial: false, next_cursor: null,
+  } }));
   await page.route("**/api/files/exists?**", route => route.fulfill({ json: { exists: true } }));
   await page.route(/\/files\/render2d\/.*_manifest.json$/, route => route.fulfill({ json: { version: 9, compositionId: "spatial-fixture", signature: "fixture", widthPx: 1000, heightPx: 1000, bounds: { minX: -5, maxX: 5, minZ: -5, maxZ: 5 }, base: { url: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1000' height='1000'%3E%3Crect width='1000' height='1000' fill='%23273543'/%3E%3C/svg%3E" }, overlays: [] } }));
   await page.route("**/api/compositions", route => route.fulfill({ json: { active_composition_id: "spatial-fixture", compositions: [{ id: "spatial-fixture", name: "Offline fixture" }] } }));
   await page.route("**/api/composition", route => route.fulfill({ json: { id: "spatial-fixture", name: "Offline fixture", elements: [{ id: "reference", type: "com.toposync.core.measurement.line", position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, props: { points: [{ x: 0, z: 0 }, { x: 4, z: 0 }] } }] } }));
-  await page.route("**/api/notifications/count", route => route.fulfill({ json: { total: 1, by_priority: { high: 1, medium: 0, low: 0 }, unread_total: 0, unread_by_priority: { high: 0, medium: 0, low: 0 } } }));
+  await page.route(/\/api\/notifications\/count(?:\?.*)?$/, route => route.fulfill({ json: { total: 1, by_priority: { high: 1, medium: 0, low: 0 }, unread_total: 0, unread_by_priority: { high: 0, medium: 0, low: 0 } } }));
   await page.route(/\/api\/notifications(?:\?.*)?$/, route => route.fulfill({ json: { notifications: [record], next_cursor: null } }));
   await page.route("**/api/notifications/capture-notice", route => route.fulfill({ json: record }));
   await page.route(`**/api/activity/${identifier}`, route => route.fulfill({ json: { occurrence: document, permissions: { manage: false }, revisions: [], deliveries: [], maintenance_error: partial ? "occurrence_retention_unavailable" : null } }));
   await page.route(`**/api/activity/${identifier}/images?*`, route => route.fulfill({ json: { images, next_cursor: null } }));
   await page.route(`**/api/activity/${identifier}/images/*`, route => {
-    const index = Number(path.basename(new URL(route.request().url()).pathname).split("-")[0]);
+    const [frame, participant] = path.basename(new URL(route.request().url()).pathname).split("-");
+    const index = Number(frame);
     const files = sources?.[group ? "referencia_grupo" : "referencia_pessoa"];
     const file = files?.[index * (6 / rate)];
-    return route.fulfill({ contentType: "image/webp", body: file ? fs.readFileSync(file) : fallbackImage });
+    return route.fulfill({ contentType: "image/webp", body: file ? fs.readFileSync(file) : fallbackImages[participant === "second" ? 1 : 0] });
   });
-  return { writes, images };
+  return { writes, images, occurrence: document };
 }
 
 for (const rate of [1, 2, 3]) for (const group of [false, true]) test(`${group ? "group" : "person"} at ${rate} images per second`, async ({ page }, info) => {
@@ -87,9 +97,279 @@ for (const rate of [1, 2, 3]) for (const group of [false, true]) test(`${group ?
   await page.screenshot({ path: info.outputPath("desktop.png") });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(sequence.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  await expect(page.locator(".activityMapImage")).toHaveCount(group ? 2 : 1);
+  for (const photo of await page.locator(".activityMapImage").all()) await expect(photo).toBeInViewport({ ratio: 0.99 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath("mobile.png") });
   expect(writes).toEqual([]);
+});
+
+for (const mobile of [false, true]) test(`the selected route survives closing the player on ${mobile ? "mobile" : "desktop"}`, async ({ page }, info) => {
+  if (mobile) await page.setViewportSize({ width: 390, height: 844 });
+  const { writes } = await fixture(page, 2, false);
+  const pictures = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname.includes(`/activity/${identifier}/images/`)) pictures.push(request.url());
+  });
+  await page.goto("/");
+  const bell = page.locator(".notificationsToggleButton");
+  if (mobile) await bell.click();
+  await page.getByRole("button", { name: /Saved event images/ }).click();
+  const dock = page.locator(".activityPlaybackDock");
+  const route = page.locator(".notification2dTrail path");
+  const assertEightPositions = () => expect.poll(async () => (await route.getAttribute("d"))?.split(" L ").length).toBe(8);
+  const open = page.getByRole("button", { name: "Open selected notification details" });
+  if (!mobile) {
+    await assertEightPositions();
+    await expect(dock).toHaveCount(0);
+    expect(pictures).toHaveLength(0);
+    await open.click();
+  }
+  await expect(dock.locator(".activitySequenceFrame img")).toHaveCount(1);
+  await assertEightPositions();
+  await dock.getByRole("slider").press("End");
+  await expect(dock.locator("img")).toHaveAttribute("data-image-id", "7");
+  if (mobile) {
+    const [photo, frame, recenter] = await Promise.all([".activityMapImage", ".notificationFrameButton", ".viewportRecenter"]
+      .map(selector => page.locator(selector).boundingBox()));
+    expect(photo.y + photo.height).toBeLessThanOrEqual(Math.min(frame.y, recenter.y));
+    expect(frame.x + frame.width).toBeLessThanOrEqual(recenter.x);
+  }
+  await dock.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(dock).toHaveCount(0);
+  await expect(page.locator(".activityMapImage")).toHaveCount(0);
+  await assertEightPositions();
+  await page.screenshot({ path: info.outputPath("route-without-player.png") });
+  await bell.click();
+  await open.click();
+  await expect(dock.getByRole("slider")).toHaveValue("4");
+  await expect(dock.locator("img")).toHaveAttribute("data-image-id", "7");
+  await assertEightPositions();
+  await dock.getByRole("button", { name: "Close", exact: true }).click();
+  await page.locator(".clearNotificationFocus").click();
+  await expect(route).toHaveCount(0);
+  await expect(page.locator(".notification2dPin")).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+function retainObservations(occurrence, images) {
+  for (const item of images) {
+    occurrence.evidence[item.id] = { participant_id: item.participant_id, camera_id: item.camera_id, source_id: item.source_id,
+      capture_instance: item.capture_instance, capture_generation: item.capture_generation, frame_sequence: item.frame_sequence,
+      clock_domain: item.clock_domain, observed_at: item.observed_at, gap: item.gap, position: item.position,
+      coordinate_reference: item.coordinate_reference, mapping_revision: item.mapping_revision, position_error_metres: null };
+  }
+}
+
+for (const scenario of ["one photo on mobile", "four photos", "expired first photo", "first photo on another floor"]) {
+  test("the open player keeps authorized observations with " + scenario, async ({ page }) => {
+    const mobile = scenario === "one photo on mobile";
+    if (mobile) await page.setViewportSize({ width: 390, height: 723 });
+    const { images, occurrence, writes } = await fixture(page, 2, false);
+    const otherFloor = scenario === "first photo on another floor";
+    if (otherFloor) images[0].coordinate_reference = "other";
+    retainObservations(occurrence, images);
+    if (mobile) images.splice(1);
+    if (scenario === "four photos") images.splice(4);
+    if (scenario === "expired first photo") Object.assign(images[0], { available: false, image_href: null, expires_at: 1 });
+    await page.goto("/");
+    if (mobile) await page.locator(".notificationsToggleButton").click();
+    await page.getByRole("button", { name: /Saved event images/ }).click();
+    if (!mobile) await page.getByRole("button", { name: "Open selected notification details" }).click();
+    const dock = page.locator(".activityPlaybackDock");
+    await expect(dock.locator(".activitySequenceFrame")).toBeVisible();
+    await expect(page.locator(".activityMapImage")).toHaveCount(otherFloor || !images[0].available ? 0 : 1);
+    const checkRoute = async () => {
+      const route = page.locator(".notification2dTrail path");
+      await expect(route).toBeInViewport();
+      await expect.poll(async () => (await route.getAttribute("d")).split(" L ").length).toBe(otherFloor ? 7 : 8);
+    };
+    await checkRoute();
+    await dock.getByRole("button", { name: "Close", exact: true }).click();
+    await checkRoute();
+    expect(writes).toEqual([]);
+  });
+}
+
+test("a playback gap keeps the elapsed route without a photo or a shortcut to the next segment", async ({ page }) => {
+  const { images } = await fixture(page, 2, false);
+  for (const image of images.slice(3)) image.observed_at += 3;
+  images[3].gap = true;
+  await page.goto("/");
+  await page.getByRole("button", { name: /Saved event images/ }).click();
+  await page.getByRole("button", { name: "Open selected notification details" }).click();
+  const slider = page.locator(".activityPlaybackDock").getByRole("slider");
+  await expect(page.locator(".activityMapImage")).toHaveCount(1);
+  await slider.evaluate(input => { input.valueAsNumber = 2.5; input.dispatchEvent(new Event("input", { bubbles: true })); });
+  await expect(page.locator(".activityMapImage")).toHaveCount(0);
+  const route = page.locator(".notification2dTrail path");
+  await expect(route).toHaveAttribute("d", /^M [^ML]+ L [^ML]+ L [^ML]+$/);
+  await slider.press("End");
+  await expect(route).toHaveAttribute("d", /^M .* M /);
+  await expect(page.locator(".activityMapImage")).toHaveCount(1);
+});
+
+async function chooseView(page, name) {
+  await page.getByRole("button", { name: /^View:/ }).click();
+  await page.getByRole("dialog").getByText(name, { exact: true }).click();
+}
+
+async function openDistantActivityMap(page, initialArea) {
+  const { images, writes } = await fixture(page, 2, false);
+  for (const item of images) item.position[0] += 140;
+  const composition = {
+    id: "spatial-fixture", name: "Offline fixture",
+    meta: { georeference: { version: 1, latitude: -27, longitude: -48, rotationDegrees: 0, scale: 1, axes: "x-east-z-south", units: "metres" } },
+    elements: [{ id: "span", type: "com.toposync.core.measurement.line", name: "Span",
+      position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, props: { points: [{ x: -3, z: -2 }, { x: 3, z: 2 }] } }],
+  };
+  if (initialArea) {
+    const root = path.resolve(__dirname, "../extensions/structural/src/toposync_ext_structural");
+    const manifest = require(path.join(root, "extension.json"));
+    await page.route("**/api/extensions", route => route.fulfill({ json: [{
+      ...manifest, frontend: { ...manifest.frontend, remote_entry_url: "/fixture-structural/remoteEntry.js" },
+    }] }));
+    await page.route("**/fixture-structural/*", route => route.fulfill({
+      path: path.join(root, "static", path.basename(new URL(route.request().url()).pathname)), contentType: "application/javascript",
+    }));
+    composition.meta.initial_view_area_id = "yard";
+    composition.elements.push({ id: "yard", type: "com.toposync.structural.area", name: "Yard",
+      position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 },
+      props: { vertices: [[-3, -15], [3, -15], [3, 15], [-3, 15]].map(([x, z]) => ({ x, z })) } });
+  }
+  await page.route("**/api/composition", route => route.fulfill({ json: composition }));
+  await page.route("**/api/maps/compositions", route => route.fulfill({ json: [composition] }));
+  await page.route("**/api/maps/config", route => route.fulfill({ json: {
+    background: { id: "none", name: "Local map", url: "https://example.invalid/{z}/{x}/{y}", attribution: "", nativeZoom: 17 },
+    geocoding: { name: "", host: "", attribution: "" },
+  } }));
+  await page.goto("/");
+  await chooseView(page, "Geographic map");
+  await page.getByRole("button", { name: "Continue without background" }).click();
+  if (initialArea) await expect(page.locator(".geographicRecenter")).toHaveText("Show all");
+  return { images, writes };
+}
+
+for (const action of ["wait", "wait without area", "change zoom", "visit the plan while loading"]) {
+  test("a geographic activity resolves its first position after selection and " + action, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 723 });
+    const { images, writes } = await openDistantActivityMap(page, action !== "wait without area");
+    const requested = deferred(), release = deferred();
+    await page.route(`**/api/activity/${identifier}/images?*`, async route => {
+      requested.resolve();
+      await release.promise;
+      await route.fulfill({ json: { images, next_cursor: null } });
+    });
+    const pin = page.locator(".geographicNotificationTarget");
+    try {
+      await page.locator(".notificationsToggleButton").click();
+      await page.locator(".notificationCard").first().click();
+      await requested.promise;
+      await expect(pin).toHaveCount(0);
+      if (action === "change zoom") {
+        await page.locator(".geographicLeaflet").press("-");
+        await expect(page.locator(".geographicRecenter")).toHaveText("Return to initial area");
+      }
+      if (action === "visit the plan while loading") await chooseView(page, "2D (Plan)");
+    } finally { release.resolve(); }
+    if (action === "visit the plan while loading") {
+      await page.getByRole("button", { name: "Close notifications" }).click();
+      await expect(page.locator(".notification2dTrail path")).toBeInViewport();
+      await chooseView(page, "Geographic map");
+    }
+    if (action === "change zoom") {
+      await expect(page.locator(".notificationFrameButton")).toBeVisible();
+      await expect(pin).not.toBeInViewport();
+      await page.locator(".notificationFrameButton").click();
+    }
+    await expect(pin).toBeInViewport();
+    await expect(page.locator(".notification2dTrail polyline")).toBeInViewport();
+    expect(writes).toEqual([]);
+  });
+}
+
+test("returning to a map without an initial area respects a new plan selection and subsequent manual zoom", async ({ page }) => {
+  const { writes } = await openDistantActivityMap(page, false);
+  await chooseView(page, "2D (Plan)");
+  await page.locator(".notificationCard").first().click();
+  await expect(page.locator(".notification2dTrail path")).toBeInViewport();
+  await chooseView(page, "Geographic map");
+  const pin = page.locator(".geographicNotificationTarget");
+  await expect(pin).toBeInViewport();
+  const scale = page.locator(".leaflet-control-scale");
+  const original = await scale.innerText();
+  await page.locator(".geographicLeaflet").press("-");
+  await expect(scale).not.toHaveText(original);
+  const changed = await scale.innerText();
+  await chooseView(page, "2D (Plan)");
+  await chooseView(page, "Geographic map");
+  await expect(pin).toBeInViewport();
+  await expect(scale).toHaveText(changed);
+  expect(writes).toEqual([]);
+});
+
+test("a damaged picture does not hide authorized positions", async ({ page }) => {
+  await fixture(page, 2, false);
+  await page.route(`**/api/activity/${identifier}/images/*`, route => route.fulfill({ contentType: "image/webp", body: "invalid" }));
+  await page.goto("/");
+  await page.getByRole("button", { name: /Saved event images/ }).click();
+  await page.getByRole("button", { name: "Open selected notification details" }).click();
+  const dock = page.locator(".activityPlaybackDock");
+  await expect(dock.getByRole("alert")).toContainText("Could not open the saved image.");
+  await expect(page.locator(".activityMapImage")).toHaveCount(0);
+  await expect(page.locator(".notification2dTrail path")).toHaveCount(1);
+  await dock.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.locator(".notification2dTrail path")).toHaveCount(1);
+});
+
+test("permission loss clears a selected route while the player is closed", async ({ page }) => {
+  await fixture(page, 2, false);
+  await page.goto("/");
+  await page.getByRole("button", { name: /Saved event images/ }).click();
+  await expect(page.locator(".notification2dTrail path")).toHaveCount(1);
+  await expect(page.locator(".activityPlaybackDock")).toHaveCount(0);
+  await page.route(`**/api/activity/${identifier}/images?*`, route => route.fulfill({ status: 403, json: { detail: "Forbidden" } }));
+  await expect(page.locator(".notification2dTrail path")).toHaveCount(0, { timeout: 10000 });
+  await expect(page.locator(".notification2dPin")).toHaveCount(0);
+  await page.getByRole("button", { name: "Open selected notification details" }).click();
+  await expect(page.locator(".activityPlaybackDock [role=alert]")).toBeVisible();
+  await expect(page.locator(".activitySequenceFrame img")).toHaveCount(0);
+});
+
+test("a closed player's image positions expire without waiting for another poll", async ({ page }) => {
+  const { images } = await fixture(page, 2, false);
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  for (const item of images) item.expires_at = now / 1000 + 4;
+  await page.goto("/");
+  await page.getByRole("button", { name: /Saved event images/ }).click();
+  await expect(page.locator(".notification2dTrail path")).toHaveCount(1);
+  await page.clock.fastForward(4200);
+  await expect(page.locator(".notification2dTrail path")).toHaveCount(0);
+  await expect(page.locator(".notification2dPin")).toHaveCount(0);
+});
+
+test("a text-only observation survives media expiry but disappears at event expiry", async ({ page }) => {
+  const { occurrence, images } = await fixture(page, 2, false);
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  occurrence.expires_at = now / 1000 + 4;
+  retainObservations(occurrence, images);
+  for (const item of images) {
+    item.expires_at = now / 1000 - 1;
+    item.available = false;
+    item.image_href = null;
+  }
+  await page.goto("/");
+  await page.getByRole("button", { name: /Saved event images/ }).click();
+  await expect(page.locator(".notification2dTrail path")).toHaveCount(1);
+  await page.getByRole("button", { name: "Open selected notification details" }).click();
+  await expect(page.locator(".activitySequenceFrame img")).toHaveCount(0);
+  await expect(page.locator(".activityPlaybackDock")).toContainText("This image has expired.");
+  await expect(page.locator(".notification2dTrail path")).toHaveCount(1);
+  await page.clock.fastForward(4200);
+  await expect(page.locator(".notification2dTrail path")).toHaveCount(0);
+  await expect(page.locator(".notification2dPin")).toHaveCount(0);
 });
 
 test("permission loss removes the loaded image", async ({ page }) => {
@@ -204,16 +484,24 @@ test("synchronized group remains available while switching between plan and thre
   await page.getByRole("button", { name: /Saved event images/ }).click();
   await page.getByRole("button", { name: "Open selected notification details" }).click();
   await page.getByRole("button", { name: "Group · synchronized images" }).click();
-  await expect(page.locator(".activitySequenceFrame img")).toHaveCount(2);
-  for (const mode of ["2D (Plan)", "3D"]) {
+  const dock = page.locator(".activityPlaybackDock");
+  await expect(dock.locator(".activitySequenceFrame img")).toHaveCount(2);
+  await dock.getByRole("slider").press("End");
+  for (const mode of ["2D (Plan)", "3D", "2D (Plan)"]) {
     await page.getByRole("button", { name: /^(View|Rendering):/ }).click();
     await page.getByRole("dialog").getByText(mode, { exact: true }).click();
     if (mode === "3D") await expect(page.locator(".notificationSpatialViewport canvas")).toBeVisible();
-    else await expect(page.locator(".activityMapImage")).toHaveCount(2);
+    else {
+      await expect(page.locator(".activityMapImage")).toHaveCount(2);
+      await expect(page.locator(".notification2dTrail path")).toHaveAttribute("d", /M .* M /);
+    }
+    await expect(dock.getByRole("slider")).toHaveValue("4");
     await page.screenshot({ path: info.outputPath(mode === "3D" ? "three-dimensional.png" : "plan.png") });
   }
-  await page.locator(".activityPlaybackDock").getByRole("button", { name: "Close", exact: true }).click();
-  await expect(page.locator(".activityPlaybackDock")).toHaveCount(0);
+  await dock.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(dock).toHaveCount(0);
+  await expect(page.locator(".notification2dTrail path")).toHaveAttribute("d", /M .* M /);
+  await expect(page.locator(".activityMapImage")).toHaveCount(0);
 });
 
 for (const [locale, open, warning, cleanup] of [

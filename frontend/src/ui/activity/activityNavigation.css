@@ -1,0 +1,335 @@
+.compactViewIcon, .newAlertsCount { display: none; }
+.activityViewport { overflow: hidden; }
+.activityPeriod, .liveCapturesButton, .liveVideoLabel, .activityNewAlerts, .markAlertResults {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.activityPeriod > span {
+  max-width: min(26vw, 300px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.liveVideoLabel { background: var(--panelSolid); border-radius: 10px; padding: 8px; font-size: 13px; }
+.activityPeriod .shortPeriod { display: none; }
+.periodSelect { display: grid; }
+.periodSelect i { display: none; }
+.activityPeriodModal.modalPanel { width: min(440px, calc(100vw - 24px)); }
+.activityPeriodModal .notificationsFilterSection { gap: 12px; }
+.activityPeriodModal p { font-size: 13px; margin: 0; }
+.periodShortcuts { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.periodShortcuts .chipButton { min-height: 44px; padding-inline: 4px; height: auto; }
+.periodShortcuts .chipButton[aria-pressed=true] { border-color: var(--accent); background: color-mix(in srgb,var(--accent) 15%,var(--panelSolid)); }
+.notificationsFilterSection .notificationsPeriodDates { grid-template-columns: minmax(0,1.35fr) minmax(0,1fr); }
+.notificationsPeriodDates input.notificationsFilterSearch { min-width: 0; width: 100%; padding-inline: 6px; min-height: 44px; }
+.notificationsFilterSection p[role=alert] { color: var(--color-text-primary); font-weight: 600; }
+.captureNoticeStatus {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: absolute;
+  z-index: 25;
+  bottom: max(20px,env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--panelSolid);
+  box-shadow: var(--shadow);
+}
+.notificationsToggleButton .notificationsToggleBadge[data-unread=false] {
+  background: var(--panelSolid);
+  border: 1px solid var(--borderStrong);
+  color: var(--muted);
+  box-shadow: none;
+}
+.alertSummary, .moreAlerts, .repeatedAlerts, .railNotifications [role=alert] { pointer-events: auto; }
+.alertSummary { padding: 4px 10px; font-size: 13px; border-bottom: 1px solid var(--border); }
+.alertReadRow, .foldAlertToggle, .repeatedAlerts > summary, .periodFocus {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+.alertReadRow, .periodFocus { justify-content: space-between; }
+.alertReadRow .chipButton { flex-shrink: 0; }
+.selectedAlert .chipButton {
+  display: block;
+  text-align: left;
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.alertUnread { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--accent); }
+.foldAlertToggle { cursor: pointer; color: var(--muted); }
+.foldAlertToggle input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.repeatedAlerts { border: 1px solid var(--border); border-radius: 12px; }
+.repeatedAlerts > summary { list-style: none; padding: 10px; font-size: 13px; cursor: pointer; }
+.repeatedAlerts > summary::-webkit-details-marker { display: none; }
+.repeatedAlerts > summary > span { display: grid; gap: 4px; flex: 1; overflow-wrap: anywhere; }
+.repeatedAlerts > summary small, .repeatedAlerts > summary time { color: var(--muted); font-size: 12px; }
+.repeatedAlerts > summary > img { width: 68px; height: 58px; object-fit: cover; border-radius: 8px; }
+.ongoingAlert { display: flex; flex-wrap: wrap; min-height: 44px; gap: 6px; justify-content: space-between; }
+.ongoingAlert time { font-size: 12px; color: var(--muted); }
+.repeatedAlerts[open] > summary > i:last-child { transform: rotate(180deg); }
+.repeatedAlerts[open] > button { width: 100%; }
+.railNotifications .moreAlerts { min-height: 44px; }
+.railNotifications .notificationsActiveFilters { max-height: 18dvh; overflow: auto; }
+.railNotifications .notificationCardHeader { flex-wrap: wrap; gap: 4px 8px; }
+.railNotifications .notificationCardTitleRow { flex: 1 1 125px; }
+.railNotifications .notificationCardTime { margin-left: 0; }
+.notificationCard .notificationSpatialStatus { margin: 0; padding: 0 0 0 6px; font-size: 12px; }
+.activityScreen .notificationCard .notificationSpatialStatus { display: none; }
+.activityScreen .notificationCard .notificationCameraName { color: var(--muted); font-weight: 500; }
+.activityScreen .notificationCard .notificationCameraBody { gap: 0; }
+.activityScreen .notificationCard .notificationCameraTopRow + .notificationText { margin-top: 4px; }
+@media (max-width: 720px) {
+  .geographicScreen:not(.notificationsExpanded) :is(.alertSummary, .selectedAlert) { display: none; }
+  .activityPeriod .shortPeriod { display: inline; }
+  .activityPeriod .longPeriod, .activityPeriod .fa-chevron-down { display: none; }
+  .screenRoot > .overlayTopRight { gap: 4px; }
+  .screenRoot > .overlayTopRight > button, .screenRoot .notificationsToggleButton { min-height: 44px; min-width: 44px; }
+  .screenRoot > .overlayTopRight .mainAddCamera span, .newAlertsLabel { display: none; }
+  .newAlertsCount { display: inline; }
+  .activityPeriod { gap: 5px; }
+  .screenRoot > .overlayTopRight .liveVideoLabel { font-size: 12px; padding-inline: 6px; }
+  .screenRoot > .overlayTopRight .liveCapturesButton { padding-inline: 8px; gap: 5px; }
+  .activityPeriodModal :is(select, .modalHeader button, .primaryButton) { min-height: 44px; min-width: 44px; }
+  .activityPeriodModal select.notificationsFilterSearch { height: 44px; appearance: none; padding-inline: 12px 30px; }
+  .activityPeriodModal .periodSelect { position: relative; }
+  .activityPeriodModal .periodSelect i { display: inline; position: absolute; right: 12px; top: 14px; pointer-events: none; }
+  .activityScreen .overlayTopRight > .mainSelectorButton { max-width: 36vw; }
+  .screenRoot .railNotifications .railHeader .iconButton,
+  .alertReadRow button, .foldAlertToggle, .periodFocus button { min-height: 44px; min-width: 44px; }
+  .railNotifications .railHeader, .railNotifications .railHeader .row { gap: 4px; }
+  .screenRoot .rail.railNotifications { background: var(--panelSolid); }
+  .screenRoot .railNotifications .notificationsActiveFilters { flex-wrap: nowrap; overflow-x: auto; padding-block: 4px; }
+  .railNotifications .notificationsActiveFiltersTitle { display: none; }
+  .railNotifications .notificationsActiveFilter { min-width: min-content; white-space: nowrap; min-height: 44px; }
+  .periodFocus { flex-wrap: wrap; }
+}
+@media (max-width: 370px) {
+  .periodShortcuts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .activityScreen .overlayTopRight > .mainSelectorButton { max-width: 58px; }
+  .activityScreen .overlayTopRight .compactViewIcon { display: flex; align-items: center; gap: 7px; }
+  .activityScreen .overlayTopRight .mainSelectorButtonText { display: none; }
+  .alertReadRow .markAlertResults { padding-inline: 9px; font-size: 12px; }
+  .alertReadRow .markAlertResults i { display: none; }
+}
+
+/* Web views can disable backdrop filters, leaving photo labels legible below dialogs. */
+body:has(.activityScreen) .modalBackdrop .modalPanel,
+.modalBackdrop :is(.activityPeriodModal, .spatialOptions, .spatialDetail, .notificationDetailsModalPanel),
+.modalBackdrop .modalPanel:has(.captureBrowser, .notificationsSearchContent) {
+  background: var(--panelSolid);
+}
+@media (max-width: 720px), (pointer: coarse) {
+  body:has(.activityScreen) .modalHeader .iconButton { min-width: 44px; min-height: 44px; }
+}
+
+
+/* Only the first toolbar row shares space with the bell. */
+@media (max-width: 720px) {
+  .screenRoot:not(.activityScreen):has(> .registeredRenderView) > .overlayTopRight {
+    max-width: calc(100% - 24px - env(safe-area-inset-right) - env(safe-area-inset-left));
+  }
+  .screenRoot:not(.activityScreen) > .overlayTopRight > .mainSelectorButton:first-child { margin-left: 54px; }
+  .screenRoot:has(> .streamsRoot) > .overlayTopRight { max-width: calc(100% - 22px); }
+}
+
+.clearNotificationFocus.chipButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--text);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, var(--panelSolid));
+}
+.notificationDivider {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 0;
+}
+.notificationDivider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.outsideDivider { color: var(--muted); margin-top: 6px; }
+.outsideEmpty { color: var(--muted); font-size: 13px; padding: 6px 2px 0; }
+.outsideNotifications { display: grid; gap: 10px; flex: none; }
+.moreOutside.chipButton { min-height: 44px; height: auto; white-space: normal; }
+@media (max-width: 960px) {
+  .clearNotificationFocus.chipButton { width: 44px; justify-content: center; padding: 0; gap: 3px; font-size: 12px; }
+  .clearNotificationFocus > span { display: none; }
+}
+
+/* These controls use flex gap. The legacy chip icon margin would shift their center. */
+.screenRoot > .overlayTopRight :is(.chipButton, .compactViewIcon) i,
+.railNotifications :is(.markAlertResults, .notificationsActiveFilter) i {
+  margin-right: 0;
+}
+.screenRoot > .overlayTopRight .compactViewIcon { justify-content: center; }
+.railNotifications .selectedAlert { pointer-events: auto; padding: 4px 10px; border-top: 1px solid var(--border); }
+.chipButton.previewSpace { color: var(--accent); max-width: min(68vw,320px); min-height: 44px; height: auto; overflow-wrap: anywhere; }
+.notificationSpacePreview.modalPanel { width: min(1000px, calc(100vw - 16px)); background: var(--panelSolid); }
+.notificationSpacePreview .modalBody { position: relative; height: min(70dvh,750px); padding: 0; overflow: hidden; }
+.notificationSpacePreview .modalBody .mainVector2dRoot { inset: 0; width: 100%; height: 100%; }
+.notificationSpacePreview .modalHeader button { min-height: 44px; min-width: 44px; }
+.notificationSpacePreview .modalBody > :is(p, [role=alert]) { padding: 16px; }
+
+.screenRoot > .overlayTopRight .openMainActions { display: none; }
+.mainActions.modalPanel { background: var(--panelSolid); width: min(380px, calc(100vw - 24px)); }
+.mainActions .modalBody { display: grid; gap: 8px; }
+.mainActions .modalBody button { height: auto; padding: 10px; display: flex; text-align: left; gap: 10px; justify-content: flex-start; }
+.mainActions .modalBody i { width: 20px; margin: 0; text-align: center; }
+.notificationGalleryStage[data-single=true] { grid-template-columns: minmax(0,1fr); }
+.notificationGalleryStage[data-single=true] .notificationGalleryNav { display: none; }
+@media (max-width: 720px), (pointer: coarse) {
+  :is(.mainActions, .notificationDetailsModalPanel, .notificationsSearchContent, .spatialOptions, .spatialDetail) :is(.iconButton, .button),
+  .modalPanel:has(.notificationsSearchContent) .modalHeader button { min-width: 44px; min-height: 44px; }
+}
+@media (max-width: 720px) {
+  .screenRoot > .overlayTopRight .expandedMainAction { display: none; }
+  .screenRoot > .overlayTopRight .openMainActions { display: inline-flex; }
+  .activityScreen .overlayTopRight:has(.clearNotificationFocus) > .mainSelectorButton { max-width: calc(100vw - 308px); }
+  .activityScreen .overlayTopRight > .mainSelectorButton { padding-inline: 7px; }
+}
+@media (max-width: 400px) {
+  .activityScreen .overlayTopRight:has(.clearNotificationFocus) .compactViewIcon { display: flex; align-items: center; gap: 4px; }
+  .activityScreen .overlayTopRight:has(.clearNotificationFocus) .mainSelectorButtonText { display: none; }
+  .activityScreen .overlayTopRight:has(.clearNotificationFocus) > .mainSelectorButton { width: 44px; padding: 0; }
+  .activityScreen .overlayTopRight > .activityPeriod { padding-inline: 6px; }
+}
+.noticeReference { color: var(--accent); }
+.notificationCard[data-reference=true] { border-inline-start: 3px solid var(--accent); }
+@media (max-width: 370px) {
+  .screenRoot.activityScreen > .overlayTopRight { max-width: calc(100% - 72px); }
+  .screenRoot.activityScreen > .overlayTopRight:has(.clearNotificationFocus) .activityPeriod > i { display: none; }
+  .screenRoot.activityScreen > .overlayTopRight:has(.clearNotificationFocus) .activityPeriod { padding-inline: 4px; }
+}
+@media (max-width: 370px) {
+  .screenRoot:not(.activityScreen) > .overlayTopRight > :is(.activityPeriod, .liveCapturesButton) {
+    padding-inline: 5px;
+    gap: 4px;
+  }
+  .screenRoot:not(.activityScreen) > .overlayTopRight .activityPeriod > i { display: none; }
+}
+@media (max-width: 720px), (pointer: coarse) {
+  .notificationsSearchContent :is(.notificationsFilterChip, .notificationsFilterSearch, .notificationsFilterLink, .notificationsFilterTypeRow, summary) {
+    min-height: 44px;
+  }
+  .notificationsSearchContent .notificationsFilterChip { justify-content: center; flex: 1 0 auto; padding-inline: 6px; }
+  .notificationsSearchContent .notificationsFilterSearch { font-size: 16px; }
+  .notificationsSearchContent summary { line-height: 44px; }
+  .notificationsSearchContent .notificationsFilterChip.isEnabled { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panelSolid)); }
+  .activityScreen .overlayTopRight > .activityPeriod > .shortPeriod { max-width: 22vw; }
+}
+
+/* Reach the shared controls before tabbing through a long gallery or scene. */
+.viewShortcuts {
+  position: absolute;
+  top: 8px;
+  inset-inline-start: 8px;
+  z-index: var(--z-dropdown);
+  max-width: calc(100% - 16px);
+}
+.viewShortcuts .chipButton:not(:focus) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.viewShortcuts .chipButton:focus {
+  background: var(--panelSolid);
+  min-height: 44px;
+  white-space: normal;
+}
+.screenRoot > .overlayLeft.isOpen { z-index: var(--z-sidebar); max-height: 100%; }
+.rail.railNotifications { container-type: inline-size; }
+.railNotifications .railScroll {
+  padding-inline: var(--space-2);
+  scroll-padding-block: var(--space-2);
+}
+.railNotifications .railScroll > * { flex-shrink: 0; }
+.notificationContext { display: grid; gap: var(--space-2); }
+.notificationContext:empty { display: none; }
+.notificationContext .alertSummary { padding: 0 2px 6px; }
+.railNotifications .alertReadRow:not(.selectedAlert) { flex-wrap: wrap; }
+.railNotifications .alertSummary .alertReadRow > span { flex: 1 1 120px; }
+.railNotifications .notificationContext .notificationsActiveFilters { min-width: 0; padding: 0; max-height: none; }
+.railNotifications .notificationCard:focus-visible,
+.railNotifications .ongoingAlert:focus-visible {
+  outline: 3px solid var(--color-focus-ring-outer);
+  outline-offset: 1px;
+}
+.railNotifications .railHeader .railTitle { min-width: 0; }
+@container (max-width: 258px) {
+  .railNotifications .railHeader { flex-wrap: wrap; }
+  .railNotifications .railTitle { position: absolute; clip-path: inset(50%); }
+  .railNotifications .railHeader .row { flex-wrap: wrap; margin-left: auto; }
+  .railNotifications .markAlertResults { max-width: 100%; white-space: normal; height: auto; }
+  .railNotifications .notificationCardGrid { grid-template-columns: minmax(0, 1fr); }
+  .railNotifications .notificationCardTitle { -webkit-line-clamp: unset; overflow-wrap: anywhere; }
+  .railNotifications .notificationCardThumb { width: 100%; object-fit: cover; }
+  .railNotifications .notificationCardTime { white-space: normal; overflow-wrap: anywhere; }
+  .notificationContext { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+}
+.railNotifications .railHeader .row { flex-shrink: 0; }
+.railNotifications .selectedAlert { flex-shrink: 0; }
+@media (forced-colors: active) {
+  .screenRoot :focus-visible, .railNotifications .notificationCard:focus-visible,
+  .modalPanel :focus-visible { outline: 3px solid Highlight; outline-offset: 1px; }
+}
+@media (max-width: 960px) {
+  .screenRoot:has(> .streamsRoot) > .overlayLeft.isOpen { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+}
+@media (min-width: 560px) and (max-width: 720px) and (max-height: 540px) {
+  .notificationContext {
+    display: flex;
+    align-items: center;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border);
+  }
+  .notificationContext .alertSummary { min-width: 0; flex: 1 1 360px; border: 0; padding: 0; }
+  .notificationContext .notificationsActiveFilters { flex: 0 1 auto; max-width: 38%; }
+}
+@media (max-width: 720px) and (max-height: 540px) {
+  .screenRoot:not(.geographicScreen) > .overlayLeft.isOpen,
+  .screenRoot.geographicScreen.notificationsExpanded > .overlayLeft.isOpen {
+    height: 100%;
+    padding: 6px max(8px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  }
+  .screenRoot.geographicScreen { --map-selection-height: min(60dvh, 180px); }
+  .screenRoot.geographicScreen:not(.notificationsExpanded) > .overlayLeft.isOpen { padding-block: 4px; }
+  .railNotifications .railHeader { padding-block: 4px; }
+  .screenRoot .railNotifications .railScroll { padding-block: 4px; gap: 6px; }
+}
+@media (max-width: 720px), (max-height: 540px) {
+  .modalBackdrop:has(.activityPeriodModal .notificationsPeriodDates) {
+    align-items: flex-start;
+    padding-top: max(8px, env(safe-area-inset-top));
+  }
+  .activityPeriodModal.modalPanel { max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+  .activityPeriodModal .modalHeader { padding: 6px 12px; }
+  .activityPeriodModal .modalBody { padding: 10px 12px; overscroll-behavior: contain; }
+  .activityPeriodModal .notificationsFilterSection { gap: 8px; }
+  .activityPeriodModal .notificationsFilterSection > label[for] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  .activityPeriodModal .notificationsFilterSearch { font-size: 16px; }
+  .activityPeriodModal .notificationsPeriodDates label { font-size: 13px; gap: 4px; }
+  .activityPeriodModal .primaryButton { min-height: 44px; }
+}

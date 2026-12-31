@@ -20,8 +20,8 @@ export function AutomationPauseControl({ cameraId, i18n }: { cameraId: string; i
     }, [pending]);
     const label = (key: string) => t(`ext.cameras.live_panorama.automation.${key}`);
     const url = resolveToposyncUrl(`/api/ptz-attention/cameras/${encodeURIComponent(cameraId)}/suspension`);
-    async function request(action?: string) {
-        const response = await fetchToposync(url, { credentials: 'same-origin',
+    async function request(action?: string, signal?: AbortSignal) {
+        const response = await fetchToposync(url, { credentials: 'same-origin', signal,
             ...(action ? { method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ action, revision: state?.revision }) } : {}) });
         const value = await response.json();
@@ -34,20 +34,47 @@ export function AutomationPauseControl({ cameraId, i18n }: { cameraId: string; i
         setError('');
     }
     useEffect(() => {
-        const current = ++generation.current;
-        let timer: ReturnType<typeof setTimeout>;
+        generation.current++;
+        let timer: number | undefined, clock: number | undefined;
+        let controller: AbortController | null = null;
         setState(null); setError(''); setPending('');
-        async function poll() {
-            try { const value = await request(); if (generation.current === current) accept(value); }
-            catch { if (generation.current === current) setError('unavailable'); }
-            if (generation.current === current) timer = setTimeout(poll, 1000);
+        function pause() {
+            controller?.abort();
+            controller = null;
+            window.clearTimeout(timer);
+            window.clearInterval(clock);
         }
-        void poll();
-        const clock = setInterval(() => setNow(Date.now() / 1000 + offset.current), 1000);
-        return () => { generation.current++; clearTimeout(timer); clearInterval(clock); };
+        function resume(event?: Event) {
+            if (event?.type === 'pagehide' || document.visibilityState !== 'visible') return pause();
+            if (controller) return;
+            controller = new AbortController();
+            const { signal } = controller;
+            async function poll() {
+                try {
+                    const value = await request(undefined, signal);
+                    if (!signal.aborted) accept(value);
+                } catch {
+                    if (!signal.aborted) setError('unavailable');
+                }
+                if (!signal.aborted) timer = window.setTimeout(poll, 1000);
+            }
+            void poll();
+            clock = window.setInterval(() => setNow(Date.now() / 1000 + offset.current), 1000);
+        }
+        resume();
+        document.addEventListener('visibilitychange', resume);
+        window.addEventListener('pagehide', resume);
+        window.addEventListener('pageshow', resume);
+        return () => {
+            generation.current++;
+            pause();
+            document.removeEventListener('visibilitychange', resume);
+            window.removeEventListener('pagehide', resume);
+            window.removeEventListener('pageshow', resume);
+        };
     }, [cameraId]);
     async function change(action: string) {
-        if (pending) return;
+        if (pending || document.visibilityState !== 'visible') return;
         const current = generation.current;
         restoreFocus.current = true;
         setPending(action);
@@ -70,6 +97,10 @@ export function AutomationPauseControl({ cameraId, i18n }: { cameraId: string; i
             .automationPauseControl details > :not(summary) { position: absolute; right: 0; top: calc(100% + 8px); z-index: 100;
                 padding: 12px; width: max-content; max-width: min(280px, 80vw); background: var(--panelSolid);
                 border: 1px solid var(--border); border-radius: 8px; font-size: 12px; }
+            .automationPauseControl .chipButton { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+            @media (max-width: 720px), (pointer: coarse) {
+                .automationPauseControl .chipButton { min-width: 44px; min-height: 44px; }
+            }
             .automationPauseControl summary:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
         `}</style>
         <span style={{ fontVariantNumeric: 'tabular-nums', fontSize: 12 }}>

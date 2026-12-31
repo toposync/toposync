@@ -1,4 +1,5 @@
 import React from "react";
+import { createScreenTrail } from "./screenTrail";
 import { resolveToposyncUrl } from "@toposync/plugin-api";
 
 import { i18n } from "../../util/i18n";
@@ -364,7 +365,7 @@ function splitTrail(points: WorldPoint[]): WorldPoint[][] {
   return segments;
 }
 
-function resolveSpatialEvidence(notification: Notification, compositionId: string | undefined) {
+export function resolveSpatialEvidence(notification: Notification, compositionId: string | undefined) {
   if (!compositionId) return null;
   const history = asRecord(asRecord(notification.payload).spatial_history);
   const trails: WorldPoint[][] = [];
@@ -405,7 +406,7 @@ function resolveSpatialEvidence(notification: Notification, compositionId: strin
   return head ? { head, trails } : null;
 }
 
-export function renderNotificationSpatialStatus(notification: Notification, placement?: "header" | "technical"): React.ReactNode {
+export function renderNotificationSpatialStatus(notification: Notification, placement?: "header" | "technical" | "list"): React.ReactNode {
   if (!["pipelines.tracking", "pipelines.event"].includes(notification.type)) return null;
   const payload = asRecord(notification.payload);
   const data = asRecord(payload.data);
@@ -417,15 +418,19 @@ export function renderNotificationSpatialStatus(notification: Notification, plac
   const cameraOnly = notification.type === "pipelines.event" && !Object.keys(mapping).length
     && !Object.keys(spatial).length && !Object.keys(history).length
     && !payload.world && !payload.trail && !data.world && !data.trail;
-  if (placement && placement !== (cameraOnly ? "technical" : "header")) return null;
+  if (placement && (placement === "technical") !== cameraOnly) return null;
   const truncated = history.truncated === true || (Array.isArray(history.trails) && history.trails.some(trail => asRecord(trail).truncated === true));
   const points = resolveUnscopedTrailPoints(notification);
   const degraded = spatial.status === "degraded" || ["unmapped", "partial"].includes(asString(mapping.status, ""));
   const missing = !points?.length;
   if (!degraded && !missing && spatial.had_mapping_gaps !== true && !truncated) return null;
+  const label = missing ? "unavailable" : degraded ? "degraded" : "partial";
+  if (placement === "list") {
+    const summary = truncated && !missing && !degraded ? "truncated" : label;
+    return <div className="notificationSpatialStatus">{i18n.t(`core.ui.notifications.spatial.${summary}`)}</div>;
+  }
   const recordedReasons = Array.isArray(spatial.failure_reasons) ? spatial.failure_reasons : [];
   const reason = asString(spatial.reason, "") || asString(mapping.reason, "") || asString(recordedReasons.slice(-1)[0], "");
-  const label = missing ? "unavailable" : degraded ? "degraded" : "partial";
   const explanation = reason === "camera_configuration_changed" ? "configuration_changed"
     : reason === "composition_changed" || reason === "panorama_composition_mismatch" ? "composition_changed"
     : reason.includes("geometry") || reason.includes("binding") || reason.includes("identity") ? "frame_incompatible"
@@ -473,16 +478,8 @@ function createPipelines3DOverlay(
   const group = new THREE.Group();
 
   const initialPriorityHex = priorityHex(notificationPriority(notification));
-  const trailMaterial = new THREE.LineBasicMaterial({ color: initialPriorityHex, transparent: true, opacity: 0.9 });
-  trailMaterial.depthTest = false;
-  trailMaterial.depthWrite = false;
-  const trailGeometry = new THREE.BufferGeometry();
-  const trailAttribute = new THREE.Float32BufferAttribute(new Float32Array(2048 * 6), 3);
-  trailGeometry.setAttribute("position", trailAttribute);
-  const trailMesh = new THREE.LineSegments(trailGeometry, trailMaterial);
-  trailMesh.frustumCulled = false;
-  trailMesh.renderOrder = 10_000;
-  group.add(trailMesh);
+  const trail = createScreenTrail(THREE, initialPriorityHex, 0.055);
+  group.add(trail.line, trail.markers);
 
   // ── Marker: pulse rings on the ground + map-pin shape + soft halo ──
   const HEAD_RADIUS = 0.17;
@@ -570,17 +567,7 @@ function createPipelines3DOverlay(
 
   function writeEvidence(next: NonNullable<ReturnType<typeof resolveSpatialEvidence>>): void {
     evidence = next;
-    const vertices: number[] = [];
-    for (const segment of next.trails) {
-      for (let index = 1; index < segment.length; index += 1) {
-        const a = segment[index - 1]!;
-        const b = segment[index]!;
-        vertices.push(a.x, 0.055, a.z, b.x, 0.055, b.z);
-      }
-    }
-    trailAttribute.array.set(vertices);
-    trailAttribute.needsUpdate = true;
-    trailGeometry.setDrawRange(0, vertices.length / 3);
+    trail.update(next.trails, next.head);
     markerGroup.position.set(next.head.x, 0, next.head.z);
   }
 
@@ -590,11 +577,11 @@ function createPipelines3DOverlay(
     const colorHex = priorityHex(prio);
     const lifecycle = asString(payload.lifecycle, "").trim().toLowerCase();
     const closed = lifecycle === "close" || asString(payload.status, "").trim().toLowerCase() === "closed";
-    trailMaterial.color.setHex(colorHex);
-    trailMaterial.opacity = closed ? 0.35 : 0.9;
+    trail.line.material.color.setHex(colorHex);
+    trail.markers.material.color.setHex(colorHex);
 
     closedDim = closed ? 0.45 : 1;
-    const headOpacity = closed ? 0.5 : 1.0;
+    const headOpacity = closed ? 0.9 : 1.0;
     for (const ring of pulseRings) ring.mat.color.setHex(colorHex);
     coneMat.color.setHex(colorHex);
     coneMat.transparent = closed;
@@ -651,8 +638,7 @@ function createPipelines3DOverlay(
       return true;
     },
     dispose: () => {
-      trailGeometry.dispose();
-      trailMaterial.dispose();
+      trail.dispose();
       ringGeom.dispose();
       for (const ring of pulseRings) ring.mat.dispose();
       coneGeom.dispose();
@@ -743,7 +729,9 @@ function renderPipelinesNotification(notification: Notification): React.ReactNod
   const locationLabel = asString(data.area_label, "").trim();
 
   const description = notificationDescription(notification, payload, data);
-  const metaParts = [locationLabel, duration].filter(Boolean);
+  const camera = cameraLabel(payload, data);
+  const showCamera = camera && camera !== locationLabel && !description.includes(camera) && !notificationTitle(notification).includes(camera);
+  const metaParts = [showCamera ? camera : "", locationLabel, duration].filter(Boolean);
   const meta = metaParts.join(" • ");
   const isLive = status === "open" && realtime && !interrupted;
 
@@ -762,7 +750,7 @@ function renderPipelinesNotification(notification: Notification): React.ReactNod
       ) : null}
 
       {description ? <div className="notificationText">{description}</div> : null}
-      {renderNotificationSpatialStatus(notification)}
+      {renderNotificationSpatialStatus(notification, "list")}
     </div>
   );
 }

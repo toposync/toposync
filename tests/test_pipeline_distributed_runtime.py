@@ -139,3 +139,32 @@ def test_distributed_projection_runs_processing_and_origin_with_same_definition(
         assert (files_dir / rel).is_file()
 
     asyncio.run(scenario())
+
+
+def test_origin_registers_remote_operator_metrics_before_first_batch(monkeypatch):
+    from toposync.runtime.pipelines.observability import apply_observability_batch, telemetry_numeric_record
+    from toposync.runtime.pipelines.telemetry import create_default_pipeline_telemetry_store
+
+    monkeypatch.setenv("TOPOSYNC_TELEMETRY_ENABLED", "true")
+    monkeypatch.setenv("TOPOSYNC_TELEMETRY_WINDOW_SECONDS", "3600")
+    monkeypatch.setenv("TOPOSYNC_TELEMETRY_BUCKET_SECONDS", "5")
+    registry = OperatorRegistry()
+    register_builtin_operators(registry)
+    registry.register_operator(operator_id="example.remote", telemetry_metrics=[
+        {"id": "example.elapsed", "label": "Duration", "unit": "ms", "maximum": 128},
+    ])
+    store = create_default_pipeline_telemetry_store()
+    # Only the receiver runs here. The detector producing the records runs on a different server.
+    graph = build_pipeline_graph_v2(graph_uid="origin", nodes=[], edges=[])
+    compiled = PipelineGraphCompiler(registry).compile_pipeline(Pipeline(name="origin", graph=graph))
+    PipelineRuntime(compiled=compiled, registry=registry,
+                    dependencies=PipelineRuntimeDependencies(pipeline_telemetry_store=store))
+    batch = {"records": [
+        telemetry_numeric_record("origin", "remote", "example.elapsed", value, ts_s=100)
+        for value in (5, 60, 105)
+    ]}
+    assert apply_observability_batch(batch, telemetry_store=store)["applied"] == 3
+    snapshot = store.snapshot_numeric_metric("origin", "remote", "example.elapsed", now_s=100)
+    assert (snapshot["window_seconds"], snapshot["bucket_seconds"]) == (3600, 5)
+    assert snapshot["histogram_max"] == 128
+    assert [i for i, count in enumerate(snapshot["histogram_bins"]) if count] == [2, 30, 52]

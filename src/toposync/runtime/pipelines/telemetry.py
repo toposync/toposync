@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Iterator
 
+from .operator_registry import OperatorRegistry
+
 
 METRIC_MOTION_SCORE = "motion.score"
 METRIC_ONVIF_GATE_OPEN = "onvif.gate_open"
@@ -304,6 +306,8 @@ class PipelineTelemetryStore:
         self,
         *,
         metric_specs: list[NumericMetricSpec] | None = None,
+        window_seconds: int = DEFAULT_WINDOW_SECONDS,
+        bucket_seconds: int = DEFAULT_BUCKET_SECONDS,
         max_numeric_series: int = DEFAULT_MAX_NUMERIC_SERIES,
         max_image_markers_per_pipeline: int = DEFAULT_MAX_IMAGE_MARKERS_PER_PIPELINE,
         max_image_pipelines: int = DEFAULT_MAX_IMAGE_PIPELINES,
@@ -312,7 +316,11 @@ class PipelineTelemetryStore:
         self.max_image_markers_per_pipeline = max(0, int(max_image_markers_per_pipeline))
         self.max_image_pipelines = max(0, int(max_image_pipelines))
 
+        self._window_seconds = window_seconds
+        self._bucket_seconds = bucket_seconds
         self._metric_specs: dict[str, NumericMetricSpec] = {}
+        # A checkpoint may supply a scale while its extension is not yet loaded.
+        self._restored_specs: dict[str, NumericMetricSpec] = {}
         self._numeric_series: dict[tuple[str, str, str], _NumericMetricSeries] = {}
         self._numeric_keys_by_metric: dict[str, dict[tuple[str, str, str], None]] = {}
         self._image_markers_by_pipeline: dict[str, deque[dict[str, Any]]] = {}
@@ -352,18 +360,36 @@ class PipelineTelemetryStore:
         metric_id = str(spec.metric_id or "").strip().lower()
         if not metric_id:
             return
-        if not if_missing or metric_id not in self._metric_specs:
-            self._metric_specs[metric_id] = spec
+        if if_missing and metric_id in self._metric_specs:
+            return
+        self._metric_specs[metric_id] = spec
+        self._restored_specs.pop(metric_id, None)
+        # The first record can precede extension registration. A histogram with
+        # the wrong scale cannot be converted, but the exact totals are usable.
+        for key in tuple(self._numeric_keys_by_metric.get(metric_id, ())):
+            series = self._numeric_series[key]
+            previous = series.spec
+            if (previous.window_seconds, previous.bucket_seconds) != (spec.window_seconds, spec.bucket_seconds):
+                del self._numeric_series[key]
+                self._unregister_numeric_series_key(key)
+                continue
+            if not _histogram_compatible(spec, previous.histogram_min, previous.histogram_max, previous.histogram_bins):
+                series._hist.clear()
+            series.spec = spec
+
+    def register_operator_metrics(self, registry: OperatorRegistry) -> None:
+        # A remote producer may never have a node in the receiving partition.
+        for operator in registry.list_operators():
+            for metric in operator.telemetry_metrics:
+                if metric.id not in self._metric_specs:
+                    self.register_metric(NumericMetricSpec(
+                        metric_id=metric.id, window_seconds=self._window_seconds, bucket_seconds=self._bucket_seconds,
+                        histogram_min=metric.minimum, histogram_max=metric.maximum,
+                    ))
 
     def _default_spec_for_metric(self, metric_id: str) -> NumericMetricSpec:
-        return NumericMetricSpec(
-            metric_id=metric_id,
-            window_seconds=DEFAULT_WINDOW_SECONDS,
-            bucket_seconds=DEFAULT_BUCKET_SECONDS,
-            histogram_min=0.0,
-            histogram_max=1.0,
-            histogram_bins=64,
-            min_sample_interval_s=0.0,
+        return self._restored_specs.get(metric_id) or NumericMetricSpec(
+            metric_id=metric_id, window_seconds=self._window_seconds, bucket_seconds=self._bucket_seconds,
         )
 
     def _sanitize_pipeline_name(self, value: str) -> str:
@@ -453,7 +479,6 @@ class PipelineTelemetryStore:
             spec = self._metric_specs.get(metric)
             if spec is None:
                 spec = self._default_spec_for_metric(metric)
-                self._metric_specs[metric] = spec
             series = _NumericMetricSeries(spec=spec)
             self._numeric_series[key] = series
             self._register_numeric_series_key(key)
@@ -1214,19 +1239,9 @@ def _float_almost_equal(a: float, b: float, *, eps: float = 1e-9) -> bool:
     return abs(float(a) - float(b)) <= float(eps)
 
 
-def _spec_compatible(
-    spec: NumericMetricSpec,
-    *,
-    window_seconds: int,
-    bucket_seconds: int,
-    histogram_min: float,
-    histogram_max: float,
-    histogram_bins: int,
+def _histogram_compatible(
+    spec: NumericMetricSpec, histogram_min: float, histogram_max: float, histogram_bins: int,
 ) -> bool:
-    if int(spec.window_seconds) != int(window_seconds):
-        return False
-    if int(spec.bucket_seconds) != int(bucket_seconds):
-        return False
     if int(spec.histogram_bins) != int(histogram_bins):
         return False
     if not _float_almost_equal(float(spec.histogram_min), float(histogram_min)):
@@ -1303,6 +1318,7 @@ def _load_persisted_payload_into_store(store: PipelineTelemetryStore, payload: b
     numeric_count = int(reader.u32())
 
     store._numeric_series.clear()
+    store._restored_specs.clear()
     store._numeric_keys_by_metric.clear()
     store._image_markers_by_pipeline.clear()
     store._image_pipeline_updated_at.clear()
@@ -1337,17 +1353,9 @@ def _load_persisted_payload_into_store(store: PipelineTelemetryStore, payload: b
         if max_numeric <= 0 or imported_numeric >= max_numeric:
             continue
 
-        spec = store._metric_specs.get(metric)
-        if spec is not None and not _spec_compatible(
-            spec,
-            window_seconds=window_seconds,
-            bucket_seconds=bucket_seconds,
-            histogram_min=hist_min,
-            histogram_max=hist_max,
-            histogram_bins=hist_bins,
-        ):
+        spec = store._metric_specs.get(metric) or store._restored_specs.get(metric)
+        if spec is not None and (spec.window_seconds, spec.bucket_seconds) != (window_seconds, bucket_seconds):
             continue
-
         if spec is None:
             try:
                 spec = NumericMetricSpec(
@@ -1361,7 +1369,7 @@ def _load_persisted_payload_into_store(store: PipelineTelemetryStore, payload: b
                 )
             except Exception:
                 continue
-            store._metric_specs[metric] = spec
+            store._restored_specs[metric] = spec
 
         series = _NumericMetricSeries(spec=spec)
         if int(series.bucket_count) != int(bucket_count):
@@ -1386,7 +1394,7 @@ def _load_persisted_payload_into_store(store: PipelineTelemetryStore, payload: b
         series._sums = _read_array_from_bytes("d", sums_blob)
         series._mins = _read_array_from_bytes("d", mins_blob)
         series._maxs = _read_array_from_bytes("d", maxs_blob)
-        if include_hist and hist_blob is not None:
+        if hist_blob is not None and _histogram_compatible(spec, hist_min, hist_max, hist_bins):
             expected_hist_len = int(bucket_count) * int(spec.histogram_bins) * 4
             if len(hist_blob) == expected_hist_len:
                 bucket_bytes = int(spec.histogram_bins) * 4
@@ -1748,6 +1756,8 @@ def create_default_pipeline_telemetry_store() -> PipelineTelemetryStore | None:
     )
 
     store = PipelineTelemetryStore(
+        window_seconds=window_seconds,
+        bucket_seconds=bucket_seconds,
         metric_specs=[
             NumericMetricSpec(
                 metric_id=METRIC_MOTION_SCORE,

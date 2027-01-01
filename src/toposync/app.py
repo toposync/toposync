@@ -1453,20 +1453,6 @@ async def _lifespan(app: FastAPI):
     app.state.pipeline_demands.invalidated = invalidate_inspection
     pipeline_telemetry_store = create_default_pipeline_telemetry_store()
     app.state.pipeline_telemetry_store = pipeline_telemetry_store
-    pipeline_telemetry_checkpoint = create_default_pipeline_telemetry_disk_checkpoint(
-        pipeline_telemetry_store,
-        data_dir=config_store.paths.data_dir,
-    )
-    app.state.pipeline_telemetry_checkpoint = pipeline_telemetry_checkpoint
-    if pipeline_telemetry_checkpoint is not None:
-        try:
-            await pipeline_telemetry_checkpoint.load()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Failed to load telemetry checkpoint: %s", exc)
-        try:
-            pipeline_telemetry_checkpoint.start()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Failed to start telemetry checkpoint loop: %s", exc)
 
     pipeline_storage_manager = PipelineStorageManager(
         data_dir=config_store.paths.data_dir,
@@ -1526,6 +1512,22 @@ async def _lifespan(app: FastAPI):
     core_routes = {id(route) for route in app.routes}
     await ext_manager.load(app=app, bus=bus, services=services)
     app.state.extensions = ext_manager
+    if pipeline_telemetry_store is not None:
+        pipeline_telemetry_store.register_operator_metrics(operator_registry)
+    pipeline_telemetry_checkpoint = create_default_pipeline_telemetry_disk_checkpoint(
+        pipeline_telemetry_store,
+        data_dir=config_store.paths.data_dir,
+    )
+    app.state.pipeline_telemetry_checkpoint = pipeline_telemetry_checkpoint
+    if pipeline_telemetry_checkpoint is not None:
+        try:
+            await pipeline_telemetry_checkpoint.load()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to load telemetry checkpoint: %s", exc)
+        try:
+            pipeline_telemetry_checkpoint.start()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to start telemetry checkpoint loop: %s", exc)
     app.state.api_catalog = build_catalog(app, core_routes)
     app.openapi_schema = None
 

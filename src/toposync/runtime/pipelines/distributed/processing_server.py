@@ -682,6 +682,20 @@ def create_processing_app() -> FastAPI:
         config = await config_store.load()
         register_extension_services(services, config_store, operator_registry)
         runtime.start()
+
+        ext_manager = ExtensionManager(
+            group="toposync.extensions",
+            disabled_extension_ids=disabled_extension_ids_from_settings(config.settings),
+        )
+        app.state.bus = bus
+        app.state.services = services
+        app.state.config_store = config_store
+        app.state.pipeline_operator_registry = operator_registry
+        app.state.pipeline_graph_compiler = pipeline_compiler
+        await ext_manager.load(app=app, bus=bus, services=services)
+        app.state.extensions = ext_manager
+        if runtime.telemetry_store is not None:
+            runtime.telemetry_store.register_operator_metrics(operator_registry)
         telemetry_checkpoint = create_default_pipeline_telemetry_disk_checkpoint(
             runtime.telemetry_store,
             data_dir=config_store.paths.data_dir,
@@ -696,18 +710,6 @@ def create_processing_app() -> FastAPI:
                 telemetry_checkpoint.start()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Failed to start telemetry checkpoint loop: %s", exc)
-
-        ext_manager = ExtensionManager(
-            group="toposync.extensions",
-            disabled_extension_ids=disabled_extension_ids_from_settings(config.settings),
-        )
-        app.state.bus = bus
-        app.state.services = services
-        app.state.config_store = config_store
-        app.state.pipeline_operator_registry = operator_registry
-        app.state.pipeline_graph_compiler = pipeline_compiler
-        await ext_manager.load(app=app, bus=bus, services=services)
-        app.state.extensions = ext_manager
 
     @app.on_event("shutdown")
     async def _shutdown() -> None:

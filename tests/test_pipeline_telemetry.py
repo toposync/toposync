@@ -45,6 +45,75 @@ def test_optional_metric_registration_preserves_existing_histogram():
     assert len(snapshot["histogram_bins"]) == 12
 
 
+def test_operator_metrics_use_configured_window_without_replacing_sampling(monkeypatch):
+    monkeypatch.setenv("TOPOSYNC_TELEMETRY_ENABLED", "true")
+    monkeypatch.setenv("TOPOSYNC_TELEMETRY_WINDOW_SECONDS", "3600")
+    monkeypatch.setenv("TOPOSYNC_TELEMETRY_BUCKET_SECONDS", "5")
+    monkeypatch.setenv("TOPOSYNC_TELEMETRY_VISION_SAMPLE_INTERVAL_S", "1")
+    store = create_default_pipeline_telemetry_store()
+    registry = OperatorRegistry()
+    registry.register_operator(operator_id="example.analysis", telemetry_metrics=[
+        {"id": "example.elapsed", "label": "Duration", "unit": "ms", "maximum": 128},
+        {"id": "vision.confidence", "label": "Confidence"},
+    ])
+    store.register_operator_metrics(registry)
+    assert store.observe_numeric("pipe", "node", "vision.confidence", 0.8, now_s=100)
+    assert not store.observe_numeric("pipe", "node", "vision.confidence", 0.9, now_s=100.5)
+    assert len(store.snapshot_numeric_metric("pipe", "node", "vision.confidence", now_s=100)["histogram_bins"]) == 100
+
+    for now in (100, 100.5, 105):
+        assert store.observe_numeric("pipe", "node", "example.elapsed", 70, now_s=now)
+    snapshot = store.snapshot_numeric_metric("pipe", "node", "example.elapsed", now_s=105)
+    assert (snapshot["window_seconds"], snapshot["bucket_seconds"]) == (3600, 5)
+    assert [point["count"] for point in snapshot["points"]] == [2, 1]
+    assert snapshot["histogram_max"] == 128
+    assert store.snapshot_numeric_metric("pipe", "node", "example.elapsed", now_s=7300)["total_count"] == 0
+
+
+def test_restored_metric_keeps_its_scale_for_new_nodes_until_declared():
+    source = PipelineTelemetryStore(metric_specs=[NumericMetricSpec(
+        metric_id="example.elapsed", window_seconds=3600, bucket_seconds=5, histogram_max=100,
+    )])
+    source.observe_numeric("pipe", "first", "example.elapsed", 50, now_s=100)
+    restored = PipelineTelemetryStore()
+    restored.load_checkpoint_bytes(source.dump_checkpoint_bytes(include_hist=True, now_s=100))
+    restored.observe_numeric("pipe", "second", "example.elapsed", 60, now_s=105)
+    snapshot = restored.snapshot_numeric_metric_aggregate("example.elapsed", now_s=105)
+    assert (snapshot["window_seconds"], snapshot["bucket_seconds"]) == (3600, 5)
+    assert snapshot["histogram_max"] == 100
+    assert sum(snapshot["histogram_bins"]) == 2
+
+
+@pytest.mark.parametrize("when", ["before_restore", "after_restore", "after_first_sample"])
+def test_late_operator_definition_keeps_totals_without_reinterpreting_histogram(when):
+    registry = OperatorRegistry()
+    registry.register_operator(operator_id="example.analysis", telemetry_metrics=[
+        {"id": "example.elapsed", "label": "Duration", "unit": "ms", "maximum": 128},
+    ])
+    store = PipelineTelemetryStore()
+    assert store.observe_numeric("pipe", "node", "example.elapsed", 50, now_s=100)
+    if when != "after_first_sample":
+        checkpoint = store.dump_checkpoint_bytes(include_hist=True, now_s=101)
+        store = PipelineTelemetryStore()
+        if when == "before_restore":
+            store.register_operator_metrics(registry)
+        store.load_checkpoint_bytes(checkpoint)
+    store.register_operator_metrics(registry)
+    assert store.observe_numeric("pipe", "node", "example.elapsed", 70, now_s=105)
+    store.register_operator_metrics(registry)
+    snapshot = store.snapshot_numeric_metric("pipe", "node", "example.elapsed", now_s=105)
+    assert (snapshot["total_count"], snapshot["total_avg"]) == (2, 60)
+    assert (snapshot["total_min"], snapshot["total_max"]) == (50, 70)
+    assert snapshot["histogram_max"] == 128
+    # The 0..1 fallback histogram has lost the actual value. Only new samples are binned.
+    assert sum(snapshot["histogram_bins"]) == snapshot["histogram_bins"][35] == 1
+
+    restored = PipelineTelemetryStore()
+    restored.register_operator_metrics(registry)
+    restored.load_checkpoint_bytes(store.dump_checkpoint_bytes(include_hist=True, now_s=105))
+    assert restored.snapshot_numeric_metric("pipe", "node", "example.elapsed", now_s=105) == snapshot
+
+
 class _TelemetrySinkConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected: int = Field(default=6, ge=1, le=512)

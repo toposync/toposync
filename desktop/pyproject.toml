@@ -1,10 +1,10 @@
 [project]
 name = "toposync-desktop"
-version = "0.18.0"
+version = "0.19.0"
 requires-python = "==3.12.*"
 dependencies = [
-    "toposync==0.18.0",
-    "toposync-ext-streaming==0.18.0",
+    "toposync==0.19.0",
+    "toposync-ext-streaming==0.19.0",
     "imageio-ffmpeg==0.6.0",
     "PySide6-Essentials==6.8.3",
 ]

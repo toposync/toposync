@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.0 - 2027-01-01
+
+- Share the selected flows across captures, metrics and spatial views.
+- Report detector wait, input preparation and inference separately; compare durations on one timeline scale.
+- Reuse compatible ONNX detector sessions across flows and reduce redundant camera processing and retention work.
+- Back up data before upgrading. The 0.18 camera operator migration still applies to flows using legacy `frigate.*` operators.
+
 ## 0.18.0 - 2026-12-31
 
 - Use camera events and tracked objects in general-purpose pipeline operators, and select representative frames for a scene or passage.

@@ -168,7 +168,7 @@ describe intent and do not guarantee a lower capture rate.
 
 The pipeline telemetry timeline shows these elapsed times in milliseconds for each detector node.
 
-- `vision.detect.wait_ms` measures the time from submitting detection to the worker starting. It includes waiting for the shared model and a free worker. Time in the incoming frame queue is separate.
+- `vision.detect.wait_ms` adds up time waiting for the scheduler, an available worker and access to a shared ONNX session. Time in the incoming frame queue is separate.
 - `vision.detect.preparation_ms` covers conversion, resizing and normalization of the ONNX input.
 - `vision.detect.inference_ms` measures the ONNX Runtime session call. Parsing and filtering results happen afterward.
 

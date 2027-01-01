@@ -153,7 +153,7 @@ de pressão descrevem a intenção. Elas não garantem redução da taxa de capt
 
 A linha do tempo da telemetria do fluxo mostra estas durações em milissegundos para cada nó de detecção.
 
-- `vision.detect.wait_ms` mede o tempo entre solicitar a detecção e iniciar o trabalho. Inclui a espera pelo modelo compartilhado e por uma thread disponível. O tempo na fila de entrada dos quadros é medido separadamente.
+- `vision.detect.wait_ms` soma a espera pela liberação do agendador, por uma thread disponível e pela sessão ONNX compartilhada, caso esteja ocupada. O tempo na fila de entrada dos quadros é medido separadamente.
 - `vision.detect.preparation_ms` inclui a conversão, o redimensionamento e a normalização da entrada do ONNX.
 - `vision.detect.inference_ms` mede a chamada à sessão do ONNX Runtime. A interpretação e a filtragem dos resultados acontecem depois.
 

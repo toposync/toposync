@@ -49,6 +49,7 @@ class VisionDetectRuntime(TransformOperatorRuntime):
         self._operator_id = str(operator_id or "").strip() or "vision.detect"
         self._categories_set = set(self._parsed.categories)
         self._backend: DetectorBackend | None = None
+        self._prepare_lock = asyncio.Lock()
         self._manifest: ModelManifest | None = None
         self._last_inference_by_stream: dict[str, float] = {}
         self._forwarded_filter_streams: set[str] = set()
@@ -64,13 +65,20 @@ class VisionDetectRuntime(TransformOperatorRuntime):
         return build_default_model_registry()
 
     async def prepare(self, context) -> None:
-        work = asyncio.create_task(context.run_blocking(self._ensure_backend))
-        try:
-            await asyncio.shield(work)
-        except asyncio.CancelledError:
-            # Native model loading must finish before candidate cleanup.
-            await work
-            raise
+        async with self._prepare_lock:
+            if self._shutting_down or self._backend is not None:
+                return
+            work = asyncio.create_task(context.run_blocking(self._build_backend))
+            try:
+                backend = await asyncio.shield(work)
+            except asyncio.CancelledError:
+                # Native model loading must finish before candidate cleanup.
+                await work
+                del work  # A retained cancellation traceback must not own the completed backend.
+                raise
+            # Only the event loop can publish a backend or detach it at shutdown.
+            if not self._shutting_down:
+                self._backend = backend
 
     def _ensure_manifest(self) -> ModelManifest:
         if self._manifest is not None:
@@ -78,9 +86,7 @@ class VisionDetectRuntime(TransformOperatorRuntime):
         self._manifest = self._model_registry().resolve_detector_manifest(self._parsed.model_id)
         return self._manifest
 
-    def _ensure_backend(self) -> DetectorBackend:
-        if self._backend is not None:
-            return self._backend
+    def _build_backend(self) -> DetectorBackend:
         backend_factory = getattr(self._dependencies, "detector_backend_factory", None)
         manifest = self._ensure_manifest()
         if backend_factory is None:
@@ -89,7 +95,6 @@ class VisionDetectRuntime(TransformOperatorRuntime):
             backend = backend_factory(manifest)
         if backend is None or not hasattr(backend, "detect"):
             raise TypeError("detector_backend_factory must return an object that implements detect()")
-        self._backend = backend
         return backend
 
     def _should_infer(self, packet: Packet, now_monotonic: float) -> bool:
@@ -168,13 +173,21 @@ class VisionDetectRuntime(TransformOperatorRuntime):
         timings: dict[str, float] = {}
 
         def detect():
+            if self._shutting_down:
+                return []
             timings["wait_ms"] = (time.perf_counter_ns() - queued) / 1_000_000
-            if isinstance(backend, OnnxRuntimeDetectorBackend):
+            # Third-party overrides may only implement the public detector protocol.
+            if (
+                isinstance(backend, OnnxRuntimeDetectorBackend)
+                and type(backend).detect is OnnxRuntimeDetectorBackend.detect
+            ):
                 return backend.detect(frame, categories=categories, timings=timings)
             return backend.detect(frame, categories=categories)
 
         queued = time.perf_counter_ns()
         result = await context.run_blocking(detect, concurrency_key=concurrency_key)
+        if self._shutting_down:
+            return []
         observe = getattr(context, "observe_telemetry_numeric", None)
         if callable(observe):
             timestamp = time.time()
@@ -460,8 +473,12 @@ class VisionDetectRuntime(TransformOperatorRuntime):
                 inspect("filtered", packet, reason="image_unavailable")
             return []
 
+        if self._backend is None:
+            await self.prepare(context)
+        backend = self._backend
+        if backend is None:
+            return []
         manifest = self._ensure_manifest()
-        backend = self._ensure_backend()
         detections: list[DetectionObject] = []
         now_monotonic = time.monotonic()
         if self._should_infer(packet, now_monotonic):
@@ -477,12 +494,12 @@ class VisionDetectRuntime(TransformOperatorRuntime):
             raw_detections = await self._detect(
                 frame, self._categories_set or None, backend, context, concurrency_key,
             )
+            if self._shutting_down:
+                return []
             inspect = getattr(context, "inspect", None)
             if callable(inspect):
                 inspect("analyzed", inference_packet, frame=inspection_frame, detections=raw_detections, model_id=manifest.model_id,
                         geometry=inference_packet.artifacts[artifact_name].metadata.get("image_geometry"))
-            if self._shutting_down:
-                return []
             accepted = self._accepted(raw_detections)
             if self._parsed.refine_below_confidence > self._parsed.confidence_threshold:
                 accepted = await self._refine(accepted, frame, backend, context, concurrency_key)
@@ -542,5 +559,6 @@ class VisionDetectRuntime(TransformOperatorRuntime):
 
     async def shutdown(self) -> None:
         self._shutting_down = True
+        self._backend = None
         self._last_inference_by_stream.clear()
         self._forwarded_filter_streams.clear()

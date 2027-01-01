@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import weakref
 from pathlib import Path
 
 import pytest
@@ -114,6 +116,7 @@ def test_detector_pending_inference_cannot_repopulate_after_shutdown(emit_mode):
         )
         packet = Packet.create(stream_id="source:a", artifacts={
             "main": Artifact("main", object(), mime_type="image/raw")})
+        await runtime.prepare(_Context())
         task = asyncio.create_task(runtime.process_packet(packet, PendingContext()))
         await entered.wait()
         await runtime.shutdown()
@@ -126,9 +129,141 @@ def test_detector_pending_inference_cannot_repopulate_after_shutdown(emit_mode):
     asyncio.run(scenario())
 
 
+class _ThreadContext(_Context):
+    async def run_blocking(self, func, /, *args, **kwargs):
+        return await asyncio.to_thread(func, *args)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_detector_does_not_attach_late_backend_after_shutdown_or_cancelled_prepare(cancel):
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        entered, release = asyncio.Event(), threading.Event()
+        backends = []
+
+        class Backend:
+            def detect(self, frame, *, categories=None):
+                pytest.fail("Stopped detector cannot run")
+
+        def build(manifest):
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+            backend = Backend()
+            backends.append(weakref.ref(backend))
+            return backend
+
+        runtime = VisionDetectRuntime(
+            {"model_id": "fake.detector"},
+            PipelineRuntimeDependencies(vision_model_registry=_build_registry(), detector_backend_factory=build),
+        )
+        context = _ThreadContext()
+        task = asyncio.create_task(runtime.prepare(context))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            if cancel:
+                task.cancel()
+            else:
+                await runtime.shutdown()
+        finally:
+            release.set()
+        done, _ = await asyncio.wait({task}, timeout=5)
+        assert task in done
+        assert backends[0]() is None  # Even before a caller retrieves the cancellation.
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            await task
+        assert runtime._backend is None
+        await runtime.shutdown()
+        await runtime.prepare(context)
+        assert len(backends) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_detector_shutdown_releases_backend_after_worker_returns(cancel):
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        entered, released, release_worker = asyncio.Event(), asyncio.Event(), threading.Event()
+        loads = []
+
+        class Backend:
+            def detect(self, frame, *, categories=None):
+                loop.call_soon_threadsafe(entered.set)
+                assert release_worker.wait(5)
+                return []
+
+        def build(manifest):
+            loads.append(manifest.model_id)
+            return Backend()
+
+        runtime = VisionDetectRuntime(
+            {"model_id": "fake.detector"},
+            PipelineRuntimeDependencies(vision_model_registry=_build_registry(), detector_backend_factory=build),
+        )
+        context = _ThreadContext()
+        await asyncio.gather(runtime.prepare(context), runtime.prepare(context))
+        assert loads == ["fake.detector"]
+        reference = weakref.ref(runtime._backend, lambda _: loop.call_soon_threadsafe(released.set))
+        packet = Packet.create(stream_id="test", artifacts={"main": Artifact("main", object(), mime_type="image/raw")})
+        task = asyncio.create_task(runtime.process_packet(packet, context))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            await runtime.shutdown()
+            assert runtime._backend is None
+            if cancel:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert reference() is not None
+        finally:
+            release_worker.set()
+        if not cancel:
+            assert await task == []
+        await asyncio.wait_for(released.wait(), 5)
+        assert reference() is None
+
+    asyncio.run(scenario())
+
+
+def test_detector_override_uses_public_signature_and_does_not_retry_errors():
+    from toposync_ext_vision.processing.runtime_backends import OnnxRuntimeDetectorBackend
+
+    calls, metrics = [], []
+
+    class Backend(OnnxRuntimeDetectorBackend):
+        def __init__(self, manifest):
+            pass
+
+        def detect(self, frame, *, categories=None):
+            calls.append(categories)
+            if len(calls) > 1:
+                raise TypeError("inside detector")
+            return []
+
+    class Context(_Context):
+        def observe_telemetry_numeric(self, metric, value, *, now_s):
+            metrics.append(metric)
+
+    async def scenario():
+        runtime = VisionDetectRuntime(
+            {"model_id": "fake.detector", "categories": ["person"], "emit_mode": "filter"},
+            PipelineRuntimeDependencies(vision_model_registry=_build_registry(), detector_backend_factory=Backend),
+        )
+        packet = Packet.create(stream_id="test", artifacts={"main": Artifact("main", object(), mime_type="image/raw")})
+        assert await runtime.process_packet(packet, Context()) == []
+        with pytest.raises(TypeError, match="inside detector"):
+            await runtime.process_packet(packet, Context())
+        assert calls == [{"person"}, {"person"}]
+        assert metrics == ["vision.detect.wait_ms"]
+
+    asyncio.run(scenario())
+
+
 def test_detector_wait_measures_shared_model_and_worker_delay_once_per_call(monkeypatch):
     import logging
-    import threading
     import time
     from types import SimpleNamespace
 
@@ -177,14 +312,20 @@ def test_detector_wait_measures_shared_model_and_worker_delay_once_per_call(monk
                 telemetry_store=store,
             )
             packet = Packet.create(stream_id=name, artifacts={"main": Artifact("main", name, mime_type="image/raw")})
-            await runtime.process_packet(packet, context)
-            await runtime.process_packet(packet, context)  # Skipped by the interval.
+            await runtime.prepare(context)
 
-        first = asyncio.create_task(camera("first"))
+            async def process():
+                await runtime.process_packet(packet, context)
+                await runtime.process_packet(packet, context)  # Skipped by the interval.
+
+            return process
+
+        first_camera, second_camera = await camera("first"), await camera("second")
+        first = asyncio.create_task(first_camera())
         try:
             await asyncio.wait_for(entered.wait(), 5)
             loop.call_soon(release.set)  # The second camera yields when it requests the occupied slot.
-            await camera("second")
+            await second_camera()
             await first
         finally:
             release.set()
@@ -935,8 +1076,9 @@ def test_detection_refines_one_region_without_changing_source_geometry_or_object
                 if event == "analyzed":
                     inspected.append([item.score for item in kwargs["detections"]])
 
-            async def run_blocking(self, func, /, *args, concurrency_key, **kwargs):
-                assert concurrency_key == "vision.detect:fake:fake.detector"
+            async def run_blocking(self, func, /, *args, concurrency_key=None, **kwargs):
+                if func.__name__ != "_build_backend":
+                    assert concurrency_key == "vision.detect:fake:fake.detector"
                 return func(*args, **kwargs)
 
         class Backend:
@@ -1053,7 +1195,7 @@ def test_required_detail_keeps_strong_people_and_lower_scored_vehicles_without_e
     calls = []
 
     class Context(_Context):
-        async def run_blocking(self, func, /, *args, concurrency_key, **kwargs):
+        async def run_blocking(self, func, /, *args, concurrency_key=None, **kwargs):
             return func(*args, **kwargs)
 
     class Backend:

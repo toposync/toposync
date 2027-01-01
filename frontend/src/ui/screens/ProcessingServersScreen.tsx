@@ -183,6 +183,24 @@ function buildDiagnosticsSummary(status: Record<string, unknown> | undefined): s
   return parts.length ? parts.join(" • ") : null;
 }
 
+function readDetectionSessions(status: Record<string, unknown> | undefined) {
+  const vision = isRecord(status?.vision) ? status.vision : null;
+  const models = Array.isArray(vision?.models_installed) ? vision.models_installed : [];
+  return models.flatMap((model: unknown) => {
+    if (!isRecord(model) || model.task !== "detection" || !model.model_id) return [];
+    const sessions: unknown[] | null = Array.isArray(model.loaded_sessions) ? model.loaded_sessions : null;
+    if (!model.artifact_exists && !sessions?.length) return [];
+    const counts = sessions?.map(session => isRecord(session) ? session.consumer_count : null);
+    return [{
+      modelId: String(model.model_id),
+      sessions: sessions?.length,
+      consumers: counts?.every(count => Number.isSafeInteger(count) && count >= 0)
+        ? counts.reduce((sum, count) => sum + count, 0)
+        : null,
+    }];
+  });
+}
+
 function readVisionDetectionCatalog(status: Record<string, unknown> | undefined): {
   profile: string;
   items: VisionDetectionCatalogItem[];
@@ -848,6 +866,11 @@ export function ProcessingServersScreen({ onClose, canManageProvisioning = false
                     {probe?.ok ? <details className="processingServerDetails">
                       <summary>{t("core.ui.processing_servers.technical_details")}</summary>
                       {diagnosticsLine ? <div className="pipelinesServerMeta pipelinesServerMetaDiag">{diagnosticsLine}</div> : null}
+                      {readDetectionSessions(probe.status).map(({ modelId, sessions, consumers }) => (
+                        <div key={modelId} className="pipelinesServerMeta pipelinesServerMetaDiag" style={{ overflowWrap: "anywhere" }}>
+                          {t("core.ui.processing_servers.detection_sessions", { model: modelId, sessions: sessions ?? "—", consumers: consumers ?? "—" })}
+                        </div>
+                      ))}
                       {canManageProvisioning ? <div className="processingServerModelActions">
                         {["CPUExecutionProvider", "CUDAExecutionProvider", "DmlExecutionProvider"].map((provider) => <button key={provider}
                           className="pillButton" type="button" disabled={!!runtimeProbeBusy}

@@ -123,6 +123,31 @@ mostrarem que ela é útil.
 Veja [Compatibilidade](../installation/architecture-support.mdx) antes de
 escolher um caminho de GPU.
 
+## Compartilhamento do modelo de detecção entre câmeras {/* #detector-sessions */}
+
+No mesmo processo, os operadores `vision.detect` integrados compartilham
+automaticamente uma sessão do ONNX Runtime quando coincidem o arquivo de
+pesos, sua versão e a ordem dos provedores. As opções de execução precisam
+ser compatíveis. Isso também vale para modelos registrados por extensões que
+usam o detector integrado.
+
+Cada operador mantém seus próprios quadros, categorias, limiar de confiança
+e intervalo de amostragem. O rastreamento continua independente. Cada sessão
+executa uma inferência por vez. Quando várias câmeras precisam dela ao mesmo
+tempo, compare `vision.detect.wait_ms` e `vision.detect.inference_ms` na linha
+do tempo do fluxo.
+
+Em **Servidores de processamento**, selecione **Testar conexão** e abra
+**Detalhes técnicos** para ver as contagens de sessões e consumidores por
+modelo de detecção. Um traço indica que o servidor não informou a contagem.
+
+Nos diagnósticos do servidor de processamento, a lista
+`vision.models_installed[].loaded_sessions` mostra cada sessão ativa uma vez
+por modelo. O campo `consumer_count` indica quantos detectores usam essa sessão
+para o modelo. O runtime pode liberar a sessão quando o último detector deixar
+de usá-la e as chamadas pendentes terminarem. A queda no uso de memória pode
+demorar a aparecer.
+
 ## Limites práticos {/* #practical-limits */}
 
 Para testes em early access:

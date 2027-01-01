@@ -232,6 +232,7 @@ def test_onnxruntime_disables_native_telemetry_before_creating_sessions(tmp_path
     backend = build_embedding_backend(model_manifest(tmp_path))
     backend.embed(np.ones((4, 4, 3), dtype=np.uint8))
     backend.close()
+    assert not _sessions(backend._manifest)
     assert calls.count("session") == 1
 
 
@@ -558,8 +559,10 @@ def test_detector_reports_each_completed_onnx_call_by_stage(tmp_path, monkeypatc
         return run(*args)
 
     class Context:
-        async def run_blocking(self, func, *args, concurrency_key, **kwargs):
+        async def run_blocking(self, func, *args, concurrency_key=None, **kwargs):
             nonlocal clock_ms
+            if concurrency_key is None:
+                return func(*args, **kwargs)
             assert concurrency_key == "vision.detect:onnxruntime:constant.detector"
             clock_ms += 7
             result = func(*args, **kwargs)
@@ -594,3 +597,201 @@ def test_detector_reports_each_completed_onnx_call_by_stage(tmp_path, monkeypatc
     register_vision_pipeline_operators(operators)
     metrics = operators.get("vision.detect").definition.telemetry_metrics
     assert {m.id for m in metrics if m.unit == "ms" and m.maximum > 1} == expected.keys()
+
+
+@pytest.fixture
+def detector_manifest(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOPOSYNC_VISION_ONNXRUNTIME_PROVIDERS", "CPUExecutionProvider")
+    path = _write_constant_detection_model(tmp_path / "detector.onnx")
+    return ModelManifest.model_validate_json(_write_manifest(tmp_path / "detector.json", path).read_text())
+
+
+def _sessions(manifest):
+    return [
+        item for item in ort_backend_mod.loaded_model_observations()
+        if item["artifact_path"] == str(manifest.resolve_artifact_path())
+        and item["model_id"] == manifest.model_id
+    ]
+
+
+def test_concurrent_detection_operators_share_one_session_until_last_release(detector_manifest, monkeypatch):
+    import gc
+    import weakref
+    from concurrent.futures import ThreadPoolExecutor
+
+    import onnx
+
+    ort = ort_backend_mod._import_onnxruntime()
+    create = ort.InferenceSession
+    created = []
+    monkeypatch.setattr(onnx, "load", lambda *a, **kw: pytest.fail("reparsed inline weights"))
+
+    def load(*args, **kwargs):
+        session = create(*args, **kwargs)
+        created.append(weakref.ref(session))
+        return session
+
+    monkeypatch.setattr(ort, "InferenceSession", load)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        detectors = list(pool.map(ort_backend_mod.build_detector_backend, [detector_manifest] * 32))
+    assert len(created) == 1
+    assert len(set(detectors)) == 32
+    assert all(item._session is created[0]() for item in detectors)
+    for count in (32, 16, 14, 8, 4, 1):
+        del detectors[count:]
+        observation, = _sessions(detector_manifest)
+        assert observation["consumer_count"] == count
+    detectors.clear()
+    gc.collect()
+    assert not _sessions(detector_manifest)
+    assert created[0]() is None
+
+
+def test_detector_session_shares_weights_but_not_label_maps_or_filters(detector_manifest):
+    alias = detector_manifest.model_copy(deep=True)
+    alias.model_id = "custom.alias"
+    alias.classes.labels = ["vehicle"]
+    first = OnnxRuntimeDetectorBackend(detector_manifest)
+    second = OnnxRuntimeDetectorBackend(alias)
+    assert first._session is second._session
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    assert first.detect(frame, categories={"person"})[0].label == "person"
+    assert second.detect(frame, categories={"person"}) == []
+    assert second.detect(frame)[0].label == "vehicle"
+    assert first.detect(frame, categories={"vehicle"}) == []
+    a, = _sessions(detector_manifest)
+    b, = _sessions(alias)
+    assert a["session_id"] == b["session_id"]
+    assert a["consumer_count"] == b["consumer_count"] == 1
+
+
+def test_replaced_weights_and_changed_provider_order_do_not_reuse_session(detector_manifest, monkeypatch):
+    import os
+
+    ort = ort_backend_mod._import_onnxruntime()
+    create = ort.InferenceSession
+    providers = ["first", "second"]
+    monkeypatch.setattr(ort_backend_mod, "resolve_onnxruntime_execution_providers", lambda: providers.copy())
+    monkeypatch.setattr(ort, "InferenceSession", lambda path, sess_options, providers: create(
+        path, sess_options=sess_options, providers=["CPUExecutionProvider"],
+    ))
+    first = OnnxRuntimeDetectorBackend(detector_manifest)
+    providers.reverse()
+    second = OnnxRuntimeDetectorBackend(detector_manifest)
+    assert second._session is not first._session
+    path = detector_manifest.resolve_artifact_path()
+    replacement = _write_constant_detection_model(path.with_suffix(".new.onnx"))
+    os.utime(replacement, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns))
+    replacement.replace(path)
+    third = OnnxRuntimeDetectorBackend(detector_manifest)
+    assert third._session is not second._session
+    assert OnnxRuntimeDetectorBackend(detector_manifest)._session is third._session
+    assert len(_sessions(detector_manifest)) == 3
+
+
+def test_failed_initialization_cannot_pin_a_later_session(detector_manifest, monkeypatch):
+    import gc
+    import weakref
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("failed to load")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ort_backend_mod._import_onnxruntime(), "InferenceSession", fail)
+        with pytest.raises(RuntimeError, match="failed to load") as failed:
+            OnnxRuntimeDetectorBackend(detector_manifest)
+    assert not _sessions(detector_manifest)
+    recovered = OnnxRuntimeDetectorBackend(detector_manifest)
+    session = weakref.ref(recovered._session)
+    del recovered
+    gc.collect()
+    assert failed.value.__traceback__ is not None
+    assert session() is None
+
+
+def test_only_inference_on_the_same_session_waits_and_reports_contention(detector_manifest, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    first = OnnxRuntimeDetectorBackend(detector_manifest)
+    second = OnnxRuntimeDetectorBackend(detector_manifest)
+    path = _write_constant_detection_model(detector_manifest.resolve_artifact_path().with_name("other.onnx"))
+    independent = OnnxRuntimeDetectorBackend(detector_manifest.model_copy(update={"artifact_path": str(path)}))
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    entered, waiting, release = threading.Event(), threading.Event(), threading.Event()
+    native_run = first._session.run
+    timings = {"wait_ms": 3.0}
+    clock = 0
+    calls = 0
+
+    def now():
+        nonlocal calls
+        calls += 1
+        if calls == 2:  # The second detector has finished preparing its own tensor.
+            waiting.set()
+        return clock
+
+    def run(*args):
+        nonlocal clock
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+            clock += 10_000_000
+        else:
+            assert release.is_set()
+            clock += 4_000_000
+        return native_run(*args)
+
+    monkeypatch.setattr(ort_backend_mod, "time", SimpleNamespace(perf_counter_ns=now))
+    monkeypatch.setattr(first._session, "run", run)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        pending = pool.submit(first.detect, frame)
+        try:
+            assert entered.wait(5)
+            other = pool.submit(second.detect, frame, timings=timings)
+            assert waiting.wait(5)
+            assert pool.submit(independent.detect, frame).result(timeout=5)
+            assert not other.done()
+        finally:
+            release.set()
+        assert pending.result() == other.result()
+    assert timings == {"wait_ms": 13.0, "preparation_ms": 0.0, "inference_ms": 4.0}
+
+
+@pytest.mark.parametrize("as_attribute", [False, True])
+def test_replacing_external_weights_invalidates_detector_session(detector_manifest, as_attribute):
+    import onnx
+    from onnx import helper, numpy_helper
+
+    model_path = detector_manifest.resolve_artifact_path()
+    model = onnx.load(model_path)
+    boxes = np.array([[[0.1, 0.2, 0.4, 0.8, 0.95, 0.0]]], dtype=np.float32)
+    weights = numpy_helper.from_array(boxes, name="weights")
+    if as_attribute:
+        model.graph.node[0].CopyFrom(helper.make_node("Constant", [], ["boxes"], value=weights))
+    else:
+        model.graph.initializer.append(weights)
+        model.graph.node[0].CopyFrom(helper.make_node("Identity", ["weights"], ["boxes"]))
+    external = model_path.with_suffix(".data")
+    onnx.save(model, model_path, save_as_external_data=True, all_tensors_to_one_file=True,
+              location=external.name, size_threshold=0, convert_attribute=as_attribute)
+    if as_attribute:
+        # Split the required location field across two inspection blocks.
+        saved = onnx.load(model_path, load_external_data=False)
+        saved.producer_name = "x" * (1024 * 1024)
+        excess = saved.SerializeToString().index(b"location") - (1024 * 1024 - 3)
+        saved.producer_name = saved.producer_name[:-excess]
+        model_path.write_bytes(saved.SerializeToString())
+        assert model_path.read_bytes().index(b"location") == 1024 * 1024 - 3
+    original = OnnxRuntimeDetectorBackend(detector_manifest)
+    assert OnnxRuntimeDetectorBackend(detector_manifest)._session is original._session
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    assert original.detect(frame)[0].score == pytest.approx(0.95)
+    boxes[0, 0, 4] = 0.65
+    replacement = external.with_suffix(".new")
+    replacement.write_bytes(boxes.tobytes())
+    replacement.replace(external)
+    updated = OnnxRuntimeDetectorBackend(detector_manifest)
+    assert updated._session is not original._session
+    assert updated.detect(frame)[0].score == pytest.approx(0.65)

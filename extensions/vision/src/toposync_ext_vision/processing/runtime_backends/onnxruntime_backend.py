@@ -6,8 +6,12 @@ import statistics
 import threading
 import time
 import weakref
+from contextlib import nullcontext
+from functools import lru_cache
 from importlib import metadata
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 
@@ -23,18 +27,108 @@ from ..parsers import (
 )
 
 
+class _DetectorSession:
+    def __init__(self, native: Any) -> None:
+        self.session_id = uuid4().hex
+        self.lock = threading.Lock()
+        self.native = native
+
+
 _active_backends: weakref.WeakSet = weakref.WeakSet()
+_detector_sessions: weakref.WeakValueDictionary[tuple, _DetectorSession] = weakref.WeakValueDictionary()
+_load_locks: weakref.WeakValueDictionary[Path, threading.Lock] = weakref.WeakValueDictionary()
 _active_backends_lock = threading.Lock()
+
+
+def _artifact_version(path: Path) -> tuple:
+    stat = path.stat()
+    return path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=32)
+def _external_weights(version: tuple) -> tuple[str, ...] | None:
+    # Every external ONNX tensor requires a literal "location" key. Rule out
+    # self-contained graphs without materializing a second copy of their weights.
+    path = version[0]
+    key = b"location"
+    tail = b""
+    with path.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            if key in tail + block:
+                break
+            tail = block[1 - len(key):]
+        else:
+            return ()
+
+    # A match alone proves nothing. Only the graph parser identifies dependencies.
+    try:
+        import onnx
+        from google.protobuf.message import Message
+
+        pending = [onnx.load(path, load_external_data=False)]
+    except Exception:
+        # Let the native runtime handle models the inspector cannot read.
+        return None
+    locations = set()
+    while pending:
+        message = pending.pop()
+        if isinstance(message, onnx.TensorProto):
+            if onnx.external_data_helper.uses_external_data(message):
+                locations.add(onnx.external_data_helper.ExternalDataInfo(message).location)
+            continue
+        # Weights may also be constants in attributes or nested graphs.
+        for field, value in message.ListFields():
+            if field.message_type is not None:
+                pending.extend((value,) if isinstance(value, Message) else value)
+    return tuple(sorted(locations))
+
+
+def _detector_key(manifest: ModelManifest, path: Path, providers: list[str]) -> tuple | None:
+    version = _artifact_version(path)
+    external = _external_weights(version)
+    if external is None:
+        return None
+    artifacts = set()
+    for location in external:
+        target = (path.parent / location).resolve()
+        if not target.is_relative_to(path.parent):
+            return None
+        artifacts.add(target)
+    for target, _ in manifest.resolve_auxiliary_artifacts():
+        # An installer may validate in a different store. Do not pool unverifiable artifacts.
+        if not target.is_file():
+            return None
+        artifacts.add(target)
+    # The runtime uses fixed session options and each provider's default device.
+    return (
+        os.getpid(), version, manifest.sha256.strip().lower(),
+        tuple(_artifact_version(target) for target in sorted(artifacts)), tuple(providers),
+    )
 
 
 def loaded_model_observations() -> list[dict[str, Any]]:
     with _active_backends_lock:
         backends = list(_active_backends)
-    return [
-        {"model_id": backend._manifest.model_id, "artifact_path": str(backend._model_path),
-         "session_providers": backend.providers, "scope": "loaded_session"}
-        for backend in backends
-    ]
+    observations = {}
+    for backend in backends:
+        session = backend._session
+        if session is None:
+            continue
+        shared = backend._shared
+        model_id = backend._manifest.model_id
+        key = (model_id, shared or backend)
+        if key not in observations:
+            observations[key] = {
+                "model_id": model_id,
+                "artifact_path": str(backend._model_path),
+                "session_providers": list(session.get_providers()),
+                "scope": "loaded_session",
+                "consumer_count": 0,
+            }
+            if shared is not None:
+                observations[key]["session_id"] = shared.session_id
+        observations[key]["consumer_count"] += 1
+    return list(observations.values())
 
 
 def _import_onnxruntime():
@@ -305,21 +399,49 @@ class _OnnxRuntimeSessionBackend:
         self._providers = resolve_onnxruntime_execution_providers()
         if not self._providers:
             raise RuntimeError("No ONNX Runtime execution providers are available")
-        # Multiple models share the host; match the identity backend's bounded pool.
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 2
-        options.inter_op_num_threads = 1
-        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        self._session = ort.InferenceSession(
-            model_data if model_data is not None else str(model_path), sess_options=options, providers=self._providers
+        self._shared = (
+            self._acquire_detector_session() if task == "detection" and model_data is None else None
         )
-        session_inputs = self._session.get_inputs()
-        if not session_inputs:
-            raise RuntimeError("ONNX model has no inputs")
-        self._input_name = str(manifest.input.tensor_name or session_inputs[0].name)
+        self._session = self._shared.native if self._shared else self._load_session(model_data)
+        self._input_name = str(manifest.input.tensor_name or self._session.get_inputs()[0].name)
         with _active_backends_lock:
             _active_backends.add(self)
+
+    def _acquire_detector_session(self) -> _DetectorSession:
+        # A load can block for seconds. Only loaders of this file need to wait.
+        with _active_backends_lock:
+            lock = _load_locks.setdefault(self._model_path, threading.Lock())
+        with lock:
+            key = _detector_key(self._manifest, self._model_path, self._providers)
+            if key is None:
+                return _DetectorSession(self._load_session())
+            with _active_backends_lock:
+                shared = _detector_sessions.get(key)
+            if shared is not None:
+                return shared
+
+            shared = _DetectorSession(self._load_session())
+            # Do not publish a session if installation replaced files during initialization.
+            if key == _detector_key(self._manifest, self._model_path, self._providers):
+                with _active_backends_lock:
+                    _detector_sessions[key] = shared
+            return shared
+
+    def _load_session(self, model_data: bytes | None = None) -> Any:
+        # Multiple models share the host; match the identity backend's bounded pool.
+        options = self._ort.SessionOptions()
+        options.intra_op_num_threads = 2
+        options.inter_op_num_threads = 1
+        options.execution_mode = self._ort.ExecutionMode.ORT_SEQUENTIAL
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        session = self._ort.InferenceSession(
+            model_data if model_data is not None else str(self._model_path),
+            sess_options=options,
+            providers=self._providers,
+        )
+        if not session.get_inputs():
+            raise RuntimeError("ONNX model has no inputs")
+        return session
 
     @property
     def providers(self) -> list[str]:
@@ -331,11 +453,14 @@ class _OnnxRuntimeSessionBackend:
         started = time.perf_counter_ns() if timings is not None else 0
         tensor, preprocess_meta = prepare_onnx_input(frame, self._manifest)
         prepared = time.perf_counter_ns() if timings is not None else 0
-        outputs = self._session.run(None, {self._input_name: tensor})
+        with self._shared.lock if self._shared is not None else nullcontext():
+            acquired = time.perf_counter_ns() if timings is not None else 0
+            outputs = self._session.run(None, {self._input_name: tensor})
+            completed = time.perf_counter_ns() if timings is not None else 0
         if timings is not None:
-            completed = time.perf_counter_ns()
+            timings["wait_ms"] = timings.get("wait_ms", 0.0) + (acquired - prepared) / 1_000_000
             timings["preparation_ms"] = (prepared - started) / 1_000_000
-            timings["inference_ms"] = (completed - prepared) / 1_000_000
+            timings["inference_ms"] = (completed - acquired) / 1_000_000
         outputs_by_name = {
             str(meta.name or f"output_{index}"): np.asarray(value)
             for index, (meta, value) in enumerate(

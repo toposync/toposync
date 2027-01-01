@@ -73,9 +73,14 @@ def test_processing_diagnostics_exposes_vision_backends_models_and_benchmark(
     registry = build_default_model_registry()
     backend = OnnxRuntimeDetectorBackend(registry.resolve_detector_manifest("constant.detector"))
     backend.benchmark(iterations=2, warmup_runs=0)
+    second = OnnxRuntimeDetectorBackend(registry.resolve_detector_manifest("constant.detector"))
 
     diagnostics = asyncio.run(collect_processing_server_diagnostics())
     vision = diagnostics["vision"]
+    model = next(item for item in vision["models_installed"] if item["model_id"] == "constant.detector")
+    session, = model["loaded_sessions"]
+    assert session["consumer_count"] == 2
+    assert session["session_providers"] == second.providers
     assert any(item.get("id") == "onnxruntime" for item in vision["backends"])
     assert any("onnx" in list(item.get("artifact_formats") or []) for item in vision["backends"])
     assert any("classification" in list(item.get("tasks") or []) for item in vision["backends"])

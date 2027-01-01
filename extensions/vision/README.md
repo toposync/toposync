@@ -411,6 +411,27 @@ representative quality, performance and installation qualification remain pendin
   - `simple_iou_kalman`
   - `norfair`
 
+## Detector sessions
+
+The built-in ONNX detector shares a session across operators in one process
+when the weights file, its revision, provider order and execution options
+match. Extension manifests using this backend participate automatically.
+Each operator keeps its own input, filters and cadence. A session runs one
+inference at a time. Contention contributes to `vision.detect.wait_ms`,
+while `vision.detect.inference_ms` measures the runtime call.
+
+In `vision.models_installed[].loaded_sessions`, each session appears once per
+model. The `consumer_count` field shows how many detectors use it for that model.
+The same `session_id` can appear under different model IDs that share weights.
+A session becomes eligible for release after its last consumer and pending
+calls finish. The runtime may retain allocated memory longer.
+
+For models with external weights, the detector checks the files referenced by
+the graph and the auxiliary artifacts declared in the manifest. If the graph
+cannot be inspected or those artifacts cannot be identified, the detector
+loads a separate session. Existing detectors keep their current weights when
+files are replaced. Restart those flows to switch to the new weights.
+
 ## Notes
 
 - `vision.detect` resolves `ModelManifest` entries and builds an ONNX Runtime backend automatically when `runtime=onnxruntime`.

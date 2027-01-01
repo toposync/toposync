@@ -120,6 +120,28 @@ Install Toposync first, then add acceleration if diagnostics show it is useful.
 See [Compatibility](../installation/architecture-support.mdx) before choosing a
 GPU path.
 
+## Sharing a detector model across cameras {/* #detector-sessions */}
+
+Within one process, built-in `vision.detect` operators automatically share an
+ONNX Runtime session when they use the same weights file and revision,
+the same provider order and compatible execution settings. This also applies
+to models registered by extensions that use the built-in detector.
+
+Each operator keeps its own frames, categories, confidence threshold and
+sampling interval. Tracking stays separate. Each session runs one inference
+at a time. If several cameras need it at once, check `vision.detect.wait_ms`
+alongside `vision.detect.inference_ms` in the pipeline timeline.
+
+In **Processing servers**, select **Test connection** and open **Technical
+details** to see session and consumer counts for each detector model.
+A dash means the server did not report that count.
+
+In processing server diagnostics, `vision.models_installed[].loaded_sessions`
+lists each live session once per model. The `consumer_count` field shows how
+many detectors use that session for the model. The runtime can release the
+session once all detectors have stopped using it and pending calls have
+finished. Memory usage may take longer to fall.
+
 ## Practical limits {/* #practical-limits */}
 
 For early access testing:

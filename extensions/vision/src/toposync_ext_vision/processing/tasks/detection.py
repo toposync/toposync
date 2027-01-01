@@ -21,7 +21,7 @@ from ..artifact_helpers import (
     project_keypoints_to_stream_space,
 )
 from ..contracts import DetectionObject, DetectorBackend
-from ..runtime_backends import build_detector_backend
+from ..runtime_backends import OnnxRuntimeDetectorBackend, build_detector_backend
 from .detection_refinement import confirm_scores, detail_region
 
 
@@ -160,6 +160,31 @@ class VisionDetectRuntime(TransformOperatorRuntime):
             accepted.append(detection)
         return accepted
 
+    async def _detect(
+        self, frame: Any, categories: set[str] | None, backend: DetectorBackend,
+        context: Any, concurrency_key: str,
+    ) -> list[DetectionObject]:
+        # Keep timings local to this call, even when several cameras share a session.
+        timings: dict[str, float] = {}
+
+        def detect():
+            timings["wait_ms"] = (time.perf_counter_ns() - queued) / 1_000_000
+            if isinstance(backend, OnnxRuntimeDetectorBackend):
+                return backend.detect(frame, categories=categories, timings=timings)
+            return backend.detect(frame, categories=categories)
+
+        queued = time.perf_counter_ns()
+        result = await context.run_blocking(detect, concurrency_key=concurrency_key)
+        observe = getattr(context, "observe_telemetry_numeric", None)
+        if callable(observe):
+            timestamp = time.time()
+            for stage, duration in timings.items():
+                try:
+                    observe(f"vision.detect.{stage}", duration, now_s=timestamp)
+                except Exception:
+                    continue
+        return result
+
     async def _refine(
         self, detections: list[DetectionObject], frame: Any, backend: DetectorBackend,
         context: Any, concurrency_key: str,
@@ -174,10 +199,7 @@ class VisionDetectRuntime(TransformOperatorRuntime):
         if selection is None:
             return detections
         (left, top, right, bottom), labels = selection
-        details = await context.run_blocking(
-            backend.detect, frame[top:bottom, left:right],
-            categories=labels, concurrency_key=concurrency_key,
-        )
+        details = await self._detect(frame[top:bottom, left:right], labels, backend, context, concurrency_key)
         return confirm_scores(
             detections, self._accepted(details), (left / width, top / height, right / width, bottom / height),
             threshold=threshold, iou_threshold=self._parsed.iou_threshold,
@@ -452,11 +474,8 @@ class VisionDetectRuntime(TransformOperatorRuntime):
                 # Preserve inference pixels off-loop; the diagnostic callback only retains a reference.
                 inspection_frame = await context.run_blocking(frame.copy)
             concurrency_key = f"vision.detect:{manifest.runtime}:{manifest.model_id}"
-            raw_detections = await context.run_blocking(
-                backend.detect,
-                frame,
-                categories=self._categories_set or None,
-                concurrency_key=concurrency_key,
+            raw_detections = await self._detect(
+                frame, self._categories_set or None, backend, context, concurrency_key,
             )
             inspect = getattr(context, "inspect", None)
             if callable(inspect):

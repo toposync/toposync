@@ -126,6 +126,79 @@ def test_detector_pending_inference_cannot_repopulate_after_shutdown(emit_mode):
     asyncio.run(scenario())
 
 
+def test_detector_wait_measures_shared_model_and_worker_delay_once_per_call(monkeypatch):
+    import logging
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from toposync.runtime.pipelines.execution import NodeExecutionContext, NodeRuntimeMetrics
+    from toposync.runtime.pipelines.execution_scheduler import ExecutionScheduler
+    from toposync.runtime.pipelines.telemetry import PipelineTelemetryStore
+    from toposync_ext_vision.processing.tasks import detection
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        scheduler = ExecutionScheduler(thread_pool_max_workers=2)
+        store = PipelineTelemetryStore()
+        entered, release = asyncio.Event(), threading.Event()
+        clock = 1_000_000_000
+        monkeypatch.setattr(detection, "time", SimpleNamespace(
+            perf_counter_ns=lambda: clock, monotonic=time.monotonic, time=time.time,
+        ))
+        submit = loop.run_in_executor
+
+        def dispatch(executor, function, *args):
+            nonlocal clock
+            clock += 3_000_000  # Worker dispatch after acquiring the model slot.
+            return submit(executor, function, *args)
+
+        monkeypatch.setattr(loop, "run_in_executor", dispatch)
+
+        class Backend:
+            def detect(self, frame, *, categories=None):
+                nonlocal clock
+                if frame == "first":
+                    loop.call_soon_threadsafe(entered.set)
+                    assert release.wait(5)
+                clock += 40_000_000
+                return []
+
+        async def camera(name):
+            runtime = VisionDetectRuntime(
+                {"model_id": "fake.detector", "emit_mode": "filter", "inference_interval_seconds": 60},
+                PipelineRuntimeDependencies(vision_model_registry=_build_registry(),
+                                            detector_backend_factory=lambda manifest: Backend()),
+            )
+            context = NodeExecutionContext(
+                node_id="detect", operator_id="vision.detect", execution_mode="thread_pool",
+                max_concurrency=1, scheduler=scheduler, pipeline_name=name, inputs={}, outputs={},
+                cancel_event=asyncio.Event(), metrics=NodeRuntimeMetrics(), logger=logging.getLogger(__name__),
+                telemetry_store=store,
+            )
+            packet = Packet.create(stream_id=name, artifacts={"main": Artifact("main", name, mime_type="image/raw")})
+            await runtime.process_packet(packet, context)
+            await runtime.process_packet(packet, context)  # Skipped by the interval.
+
+        first = asyncio.create_task(camera("first"))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            loop.call_soon(release.set)  # The second camera yields when it requests the occupied slot.
+            await camera("second")
+            await first
+        finally:
+            release.set()
+            await scheduler.shutdown()
+
+        for name, expected in (("first", 3), ("second", 43)):
+            wait = store.snapshot_numeric_metric(name, "detect", "vision.detect.wait_ms")
+            assert wait is not None and (wait["total_count"], wait["total_avg"]) == (1, expected)
+            assert store.snapshot_numeric_metric(name, "detect", "vision.detect.preparation_ms") is None
+            assert store.snapshot_numeric_metric(name, "detect", "vision.detect.inference_ms") is None
+
+    asyncio.run(scenario())
+
+
 def test_vision_detect_annotate_mode_writes_contract_payload() -> None:
     async def scenario() -> None:
         class _Backend:
@@ -835,7 +908,7 @@ def test_detection_refines_one_region_without_changing_source_geometry_or_object
     from toposync.runtime.pipelines.image_geometry import image_geometry
 
     async def scenario():
-        calls, inspected = [], []
+        calls, inspected, waits = [], [], []
         evidence = {"capture_instance": "camera", "generation": 1, "sequence": 42}
         frame = np.zeros((101, 201, 3), np.uint8)
         geometry = image_geometry(201, 101, evidence)
@@ -853,6 +926,11 @@ def test_detection_refines_one_region_without_changing_source_geometry_or_object
             return DetectionObject("person", 0, score, box, "fake.detector")
 
         class Context(_Context):
+            def observe_telemetry_numeric(self, metric, value, *, now_s):
+                if metric == "vision.detect.wait_ms":
+                    waits.append(value)
+                    raise RuntimeError("telemetry unavailable")
+
             def inspect(self, event, packet, **kwargs):
                 if event == "analyzed":
                     inspected.append([item.score for item in kwargs["detections"]])
@@ -883,10 +961,13 @@ def test_detection_refines_one_region_without_changing_source_geometry_or_object
                     "confidence_threshold": .25, "max_objects_per_frame": 3}
         baseline, = await VisionDetectRuntime(settings, dependencies).process_packet(packet, Context())
         assert calls == [(80, 150)]
+        assert len(waits) == 1
         calls.clear()
+        waits.clear()
         runtime = VisionDetectRuntime({**settings, "refine_below_confidence": .5}, dependencies)
         output, = await runtime.process_packet(packet, Context())
         assert calls == [(80, 150), (48, 90)]
+        assert len(waits) == 2
         assert inspected == [[.35, .31, .43, .87]] * 2
         assert output.artifacts["main"].data is frame and output.payload["capture_evidence"] == evidence
         first, second, third = output.payload["vision"]["detections"]

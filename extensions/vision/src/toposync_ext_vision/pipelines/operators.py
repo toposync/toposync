@@ -769,7 +769,15 @@ def register_vision_pipeline_operators(registry: OperatorRegistry) -> None:
     if registry.get("vision.detect") is None:
         registry.register_operator(
             operator_id="vision.detect",
-            telemetry_metrics=[{"id": "vision.confidence", "label": "Vision confidence", "labels": {"pt-BR": "Confiança da visão"}}],
+            telemetry_metrics=[
+                {"id": "vision.confidence", "label": "Vision confidence", "labels": {"pt-BR": "Confiança da visão"}},
+                {"id": "vision.detect.wait_ms", "label": "Detector wait", "unit": "ms", "maximum": 1000,
+                 "labels": {"pt-BR": "Espera pelo detector"}},
+                {"id": "vision.detect.preparation_ms", "label": "Input preparation", "unit": "ms", "maximum": 128,
+                 "labels": {"pt-BR": "Preparação da imagem"}},
+                {"id": "vision.detect.inference_ms", "label": "ONNX inference", "unit": "ms", "maximum": 512,
+                 "labels": {"pt-BR": "Inferência ONNX"}},
+            ],
             description=(
                 "Object detection. Can emit finite per-detection events, filter the stream to "
                 "frames that contain detections, or pass every frame through with detection "

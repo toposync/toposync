@@ -325,9 +325,17 @@ class _OnnxRuntimeSessionBackend:
     def providers(self) -> list[str]:
         return list(self._session.get_providers())
 
-    def _run_outputs(self, frame: Any) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    def _run_outputs(
+        self, frame: Any, *, timings: dict[str, float] | None = None,
+    ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+        started = time.perf_counter_ns() if timings is not None else 0
         tensor, preprocess_meta = prepare_onnx_input(frame, self._manifest)
+        prepared = time.perf_counter_ns() if timings is not None else 0
         outputs = self._session.run(None, {self._input_name: tensor})
+        if timings is not None:
+            completed = time.perf_counter_ns()
+            timings["preparation_ms"] = (prepared - started) / 1_000_000
+            timings["inference_ms"] = (completed - prepared) / 1_000_000
         outputs_by_name = {
             str(meta.name or f"output_{index}"): np.asarray(value)
             for index, (meta, value) in enumerate(
@@ -395,8 +403,9 @@ class OnnxRuntimeDetectorBackend(_OnnxRuntimeSessionBackend):
         frame: Any,
         *,
         categories: set[str] | None = None,
+        timings: dict[str, float] | None = None,
     ) -> list[DetectionObject]:
-        outputs_by_name, preprocess_meta = self._run_outputs(frame)
+        outputs_by_name, preprocess_meta = self._run_outputs(frame, timings=timings)
         adapter_family = self._manifest.resolved_adapter_family()
         if adapter_family in {"", "generic_boxes"}:
             return parse_generic_onnx_boxes(

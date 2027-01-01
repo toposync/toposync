@@ -151,6 +151,14 @@ camera.source
 A fila antes de `vision.detect` limita os quadros pendentes. As opções de controle
 de pressão descrevem a intenção. Elas não garantem redução da taxa de captura.
 
+A linha do tempo da telemetria do fluxo mostra estas durações em milissegundos para cada nó de detecção.
+
+- `vision.detect.wait_ms` mede o tempo entre solicitar a detecção e iniciar o trabalho. Inclui a espera pelo modelo compartilhado e por uma thread disponível. O tempo na fila de entrada dos quadros é medido separadamente.
+- `vision.detect.preparation_ms` inclui a conversão, o redimensionamento e a normalização da entrada do ONNX.
+- `vision.detect.inference_ms` mede a chamada à sessão do ONNX Runtime. A interpretação e a filtragem dos resultados acontecem depois.
+
+Cada chamada concluída do detector gera uma amostra, mesmo quando nenhum objeto passa pelos filtros. Um refinamento gera outra amostra. Quadros pulados não geram amostras. Apenas o detector ONNX integrado informa preparação e inferência. Consulte o percentual de uso do processador separadamente.
+
 ## Seleção do melhor quadro {/* #best-frame */}
 
 Use `vision.best_frame` da extensão Visão em um fluxo de quadros ou em um ramo de rastreamento individual. Cada instância mantém seu próprio estado. Os exemplos abaixo mostram o objeto `config` do nó.

@@ -523,3 +523,74 @@ def test_loaded_model_observation_expires_with_session(tmp_path: Path, monkeypat
     assert reference() is None
     assert not any(item["artifact_path"] == str(model_path)
                    for item in ort_backend_mod.loaded_model_observations())
+
+
+def test_detector_reports_each_completed_onnx_call_by_stage(tmp_path, monkeypatch):
+    import asyncio
+    import time
+
+    from toposync.runtime.pipelines import OperatorRegistry
+    from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies
+    from toposync.runtime.pipelines.runtime import Artifact, Packet
+    from toposync_ext_vision.pipelines import VisionDetectRuntime, register_vision_pipeline_operators
+
+    model = _write_constant_detection_model(tmp_path / "constant.onnx")
+    _write_manifest(tmp_path / "constant.json", model)
+    monkeypatch.setenv("TOPOSYNC_VISION_MANIFESTS_DIR", str(tmp_path))
+    registry = build_default_model_registry()
+    backend = OnnxRuntimeDetectorBackend(registry.resolve_detector_manifest("constant.detector"))
+    dependencies = PipelineRuntimeDependencies(
+        detector_backend_factory=lambda manifest: backend, vision_model_registry=registry,
+    )
+    clock_ms = 0
+    measured = []
+    prepare = ort_backend_mod.prepare_onnx_input
+    run = backend._session.run
+
+    def prepare_frame(*args):
+        nonlocal clock_ms
+        clock_ms += 3
+        return prepare(*args)
+
+    def infer(*args):
+        nonlocal clock_ms
+        clock_ms += 11
+        return run(*args)
+
+    class Context:
+        async def run_blocking(self, func, *args, concurrency_key, **kwargs):
+            nonlocal clock_ms
+            assert concurrency_key == "vision.detect:onnxruntime:constant.detector"
+            clock_ms += 7
+            result = func(*args, **kwargs)
+            clock_ms += 23  # Returning to the event loop is outside the measured stages.
+            return result
+
+        def observe_telemetry_numeric(self, metric, value, *, now_s):
+            measured.append((metric, value, now_s))
+
+    monkeypatch.setattr(time, "perf_counter_ns", lambda: clock_ms * 1_000_000)
+    monkeypatch.setattr(ort_backend_mod, "prepare_onnx_input", prepare_frame)
+    monkeypatch.setattr(backend._session, "run", infer)
+    runtime = VisionDetectRuntime(
+        {"model_id": "constant.detector", "confidence_threshold": 1.0,
+         "emit_mode": "filter", "inference_interval_seconds": 30},
+        dependencies,
+    )
+    packet = Packet.create(stream_id="test", artifacts={
+        "main": Artifact(name="main", data=np.zeros((8, 8, 3), dtype=np.uint8), mime_type="image/raw"),
+    })
+
+    async def scenario():
+        assert await runtime.process_packet(packet, Context()) == []  # No accepted boxes.
+        assert await runtime.process_packet(packet, Context()) == []  # Interval skipped.
+
+    asyncio.run(scenario())
+    expected = {"vision.detect.wait_ms": 7, "vision.detect.preparation_ms": 3, "vision.detect.inference_ms": 11}
+    assert len(measured) == len(expected)
+    assert {metric: value for metric, value, _ in measured} == expected
+    assert len({timestamp for _, _, timestamp in measured}) == 1
+    operators = OperatorRegistry()
+    register_vision_pipeline_operators(operators)
+    metrics = operators.get("vision.detect").definition.telemetry_metrics
+    assert {m.id for m in metrics if m.unit == "ms" and m.maximum > 1} == expected.keys()

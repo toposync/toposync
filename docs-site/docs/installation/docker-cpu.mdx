@@ -19,7 +19,7 @@ Use this path when you want to run Toposync isolated in a container.
 The default image is:
 
 ```text
-ghcr.io/toposync/toposync:0.17.0
+ghcr.io/toposync/toposync:0.19.0
 ```
 
 It includes the `toposync-streaming` bundle, FFmpeg, bundled go2rtc, and the
@@ -57,7 +57,7 @@ services:
 In the same directory, save the image, port, and absolute path in `.env`. Create the directory once; for an existing installation, use the path confirmed by `docker inspect`.
 
 ```dotenv title=".env"
-TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.17.0
+TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.19.0
 TOPOSYNC_PORT=8000
 TOPOSYNC_DATA_VOLUME=/srv/toposync/data
 ```
@@ -150,17 +150,17 @@ view.
 
 ## How to update
 
-Make a consistent backup and record the actual mount **before** changing the image. Follow [Backup, migration, and recovery](../reference/backup-recovery.mdx). Edit only `TOPOSYNC_IMAGE` in `.env`, preserving the port and data directory; then pull and recreate only Toposync:
+Make a consistent backup and record the actual mount **before** changing the image. Follow [Backup, migration, and recovery](../reference/backup-recovery.mdx). If `services.toposync.image` already contains a tag, change that line. If it uses `TOPOSYNC_IMAGE`, update that value in the environment file instead. For this release, use `ghcr.io/toposync/toposync:0.19.0`. Keep the existing host port and mounted `/data` directory.
+
+From the same project directory, with the same Compose files and environment options you used to start Toposync, check that the resolved image lists the new tag, then pull and recreate just the `toposync` service:
 
 ```bash
-docker compose --env-file .env pull toposync
-docker compose --env-file .env up -d --no-deps toposync
+docker compose config --images
+docker compose pull toposync
+docker compose up -d --no-deps toposync
 ```
 
-For a fixed release, set `TOPOSYNC_IMAGE` in `.env`, for example
-`ghcr.io/toposync/toposync:0.17.0`.
-
-If your existing Compose file has the image written directly under `services.toposync.image`, change that line instead. Run the same commands without `--env-file .env` if your deployment does not use an environment file. Keep the existing host port and mount for `/data`. Pulling a fixed tag never selects a newer release.
+Add `--env-file` or `-f` to these commands if your deployment already uses them. Pulling a fixed tag does not select a newer release. If the pull fails, do not recreate the service.
 
 To follow the latest promoted release without editing the tag every time, use `ghcr.io/toposync/toposync:latest`. This does not auto-update the running container: check the resolved version before running the same backup, pull and recreation procedure.
 

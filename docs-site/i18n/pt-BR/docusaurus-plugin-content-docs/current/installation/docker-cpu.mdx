@@ -19,7 +19,7 @@ Use este caminho quando quiser rodar o Toposync isolado em container.
 A imagem padrão é:
 
 ```text
-ghcr.io/toposync/toposync:0.17.0
+ghcr.io/toposync/toposync:0.19.0
 ```
 
 Ela inclui o bundle `toposync-streaming`, FFmpeg, go2rtc embutido e o toolchain
@@ -57,7 +57,7 @@ services:
 Na mesma pasta, salve imagem, porta e caminho absoluto em `.env`. Crie o diretório uma única vez; em uma instalação existente, use o caminho confirmado por `docker inspect`.
 
 ```dotenv title=".env"
-TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.17.0
+TOPOSYNC_IMAGE=ghcr.io/toposync/toposync:0.19.0
 TOPOSYNC_PORT=8000
 TOPOSYNC_DATA_VOLUME=/srv/toposync/data
 ```
@@ -151,17 +151,17 @@ engine de streaming, reconcilia as publicações ao vivo e confirma a tela
 
 ## Como Atualizar
 
-Faça um backup consistente e registre a montagem real **antes** de alterar a imagem. Siga [Backup, migração e recuperação](../reference/backup-recovery.mdx). Edite somente `TOPOSYNC_IMAGE` em `.env`, mantendo porta e diretório; depois baixe a imagem e recrie apenas o Toposync:
+Faça um backup consistente e registre a montagem real **antes** de alterar a imagem. Siga [Backup, migração e recuperação](../reference/backup-recovery.mdx). Se `services.toposync.image` já contém uma etiqueta, altere essa linha. Se usa `TOPOSYNC_IMAGE`, atualize o valor no arquivo de ambiente. Para esta versão, use `ghcr.io/toposync/toposync:0.19.0`. Mantenha a porta do host e o diretório montado em `/data`.
+
+No mesmo diretório do projeto, com os mesmos arquivos Compose e opções de ambiente que você usou para iniciar o Toposync, confira se a imagem resolvida tem a nova etiqueta. Depois baixe a imagem e recrie apenas o serviço `toposync`:
 
 ```bash
-docker compose --env-file .env pull toposync
-docker compose --env-file .env up -d --no-deps toposync
+docker compose config --images
+docker compose pull toposync
+docker compose up -d --no-deps toposync
 ```
 
-Para uma release fixa, defina `TOPOSYNC_IMAGE` no `.env`, por exemplo
-`ghcr.io/toposync/toposync:0.17.0`.
-
-Se a imagem do seu Compose estiver escrita diretamente em `services.toposync.image`, altere essa linha. Execute os mesmos comandos sem `--env-file .env` se sua instalação não usar um arquivo de ambiente. Mantenha a porta do host e a montagem de `/data`. Baixar uma tag fixa não seleciona uma versão mais nova.
+Acrescente `--env-file` ou `-f` aos comandos se sua instalação já usa essas opções. Baixar uma etiqueta fixa não seleciona uma versão mais nova. Se o download falhar, não recrie o serviço.
 
 Para acompanhar a última versão promovida sem editar a tag a cada lançamento, use `ghcr.io/toposync/toposync:latest`. Isso não atualiza o contêiner em execução por conta própria: confira a versão resolvida antes de repetir o backup, o download e a recriação.
 

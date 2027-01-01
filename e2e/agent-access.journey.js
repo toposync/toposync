@@ -447,6 +447,7 @@ async function previewComposition(page, server, browser, withImage) {
   const reopened = await renderView("3d", await saved.json(), saved.headers.get("etag"), "composition-saved");
   expect(reopened.elements).toEqual(projected.elements);
   await confirmRemoval(page, rows(page).getByRole("button"));
+  await expect(rows(page)).toHaveCount(0);
   expect((await get(source.path)).status).toBe(401);
   if (asset) expect((await get(asset.url)).status).toBe(401);
 }

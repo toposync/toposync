@@ -1594,7 +1594,8 @@ def test_draft_keeps_partial_visual_reference_separate_from_mapping(environment)
     assert controller.commands == [] and controller.snapshot_calls == 0
 
 
-def test_single_frame_reference_maps_activates_and_reopens_without_motor(environment):
+@pytest.fixture
+def active_static_reference(environment):
     from toposync_ext_cameras.source_panorama import register_source_panorama_routes
 
     client, controller, service = environment
@@ -1638,6 +1639,55 @@ def test_single_frame_reference_maps_activates_and_reopens_without_motor(environ
     assert response.status_code == 200, response.text
     job = response.json()
     assert job["active"] and not job["permissions"]["aim_enabled"]
+    yield source_service, source_path, artifact, job
+    client.portal.call(source_service.shutdown)
+
+
+def test_active_static_masks_are_reused_only_while_content_matches(environment, active_static_reference, monkeypatch):
+    from PIL import Image, PngImagePlugin
+
+    client, controller, service = environment
+    source, _, artifact, job = active_static_reference
+    original = source.root / "artifacts" / artifact["id"] / "coverage.png"
+    job_mask = service.root / job["id"] / "coverage.png"
+
+    def active():
+        return client.portal.call(lambda: service.get_active(camera_id="simulated", source_id="main", composition_id="yard"))
+
+    expected = active()
+    assert expected["job"]["coverage_bounds"] == {"min_x": 0, "max_x": 1, "min_y": 0, "max_y": 1}
+    decoded = []
+    load = PngImagePlugin.PngImageFile.load
+
+    def record_decode(mask):
+        decoded.append(mask.size)
+        return load(mask)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(PngImagePlugin.PngImageFile, "load", record_decode)
+        assert active() == expected
+        assert not decoded
+
+    with pytest.raises(ValueError):
+        service._coverage_bounds(original, static_size=(job["width"] + 1, job["height"]))
+    with monkeypatch.context() as scoped:
+        scoped.setattr(panorama_module, "_MAX_CACHED_MASK_BYTES", 1)
+        assert active() == expected
+
+    partial = Image.new("L", (job["width"], job["height"]), 255)
+    partial.paste(0, (0, 0, job["width"] // 2, job["height"]))
+    partial.save(job_mask)
+    assert active()["job"]["coverage_bounds"]["min_x"] == 0.5
+    partial.save(original)
+    assert active()["reason"] == "source_panorama_geometry_incompatible"
+    original.unlink()
+    assert active()["reason"] == "source_panorama_geometry_incompatible"
+    assert not controller.commands
+
+
+def test_single_frame_reference_maps_activates_and_reopens_without_motor(environment, active_static_reference):
+    client, controller, service = environment
+    source_service, source_path, artifact, job = active_static_reference
     for route, body in [(f"{BASE}/{job['id']}/check", {"revision": job["revision"], "point_id": "0"}),
                         (f"{BASE}/aim", {"element_id": "camera-element", "world": {"x": 2, "z": 2}})]:
         response = client.post(route, json=body)
@@ -1683,7 +1733,6 @@ def test_single_frame_reference_maps_activates_and_reopens_without_motor(environ
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "source_panorama_geometry_incompatible"
     assert not controller.commands and controller.snapshot_calls == 0
-    client.portal.call(source_service.shutdown)
 
 
 def test_optional_replay_cannot_consume_required_navigation_image_capacity(tmp_path, monkeypatch):

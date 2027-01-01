@@ -64,6 +64,7 @@ if TYPE_CHECKING:
 _PREFIX = "/api/cameras/cameras/{camera_id}/panorama"
 _MAX_STORAGE = 512 * 1024 * 1024
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024
+_MAX_CACHED_MASK_BYTES = 64 * 1024
 _MAX_CAPTURES = 48
 _MAX_DECODED_PIXELS = 64_000_000
 _IDENTIFIER = re.compile(r"^[a-f0-9]{32}$")
@@ -387,6 +388,7 @@ class PanoramaService:
         self.leases: dict[str, dict[str, Any]] = {}
         self.lock = asyncio.Lock()
         self._localizers: OrderedDict[tuple[str, str], Any] = OrderedDict()
+        self._full_masks: OrderedDict[bytes, tuple[int, int]] = OrderedDict()
         self._localization_lock = asyncio.Lock()
         self.camera_factory: Any = None
         self._navigation_scanners: dict[str, Any] = {}
@@ -452,6 +454,44 @@ class PanoramaService:
         filename = hashlib.sha256(command_id.encode()).hexdigest() + ".json"
         return self.root / job["id"] / "attention" / filename
 
+    def _coverage_bounds(
+        self, path: Path, *, static_size: tuple[int, int] | None = None
+    ) -> dict[str, float] | None:
+        # The source and its job copy share a small white PNG. Trust only identical
+        # bytes, regardless of timestamps, and retain neither file nor pixels.
+        with path.open("rb") as stream:
+            data = stream.read(_MAX_CACHED_MASK_BYTES + 1)
+            digest = hashlib.sha256(data).digest() if len(data) <= _MAX_CACHED_MASK_BYTES else None
+            verified_size = self._full_masks.get(digest) if digest is not None else None
+            if verified_size is not None:
+                if static_size is not None and verified_size != static_size:
+                    raise ValueError("Static coverage size changed")
+                return {"min_x": 0.0, "max_x": 1.0, "min_y": 0.0, "max_y": 1.0}
+
+            if digest is None:
+                stream.seek(0)
+            with Image.open(io.BytesIO(data) if digest is not None else stream) as mask:
+                if static_size is not None:
+                    if mask.size != static_size or mask.format != "PNG":
+                        raise ValueError("Invalid static coverage image")
+                    grayscale = mask if mask.mode == "L" else mask.convert("L")
+                    if grayscale.getextrema() != (255, 255):
+                        raise ValueError("Static coverage must cover the captured frame")
+                    if digest is not None and mask.mode == "L":
+                        self._full_masks[digest] = static_size
+                        if len(self._full_masks) > 64:
+                            self._full_masks.popitem(last=False)
+                    # The caller validating the original needs no display bounds.
+                    return None
+                bounds = mask.getbbox()
+                if not bounds:
+                    return None
+                left, top, right, bottom = bounds
+                return {
+                    "min_x": left / mask.width, "max_x": right / mask.width,
+                    "min_y": top / mask.height, "max_y": bottom / mask.height,
+                }
+
     async def _public(
         self, job: dict[str, Any], *, pointer: dict[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -471,14 +511,9 @@ class PanoramaService:
         if job.get("source_panorama"):
             if not result.get("coverage_bounds"):
                 try:
-                    with Image.open(self.root / job["id"] / "coverage.png") as mask:
-                        bounds = mask.getbbox()
-                        if bounds:
-                            left, top, right, bottom = bounds
-                            result["coverage_bounds"] = {
-                                "min_x": left / mask.width, "max_x": right / mask.width,
-                                "min_y": top / mask.height, "max_y": bottom / mask.height,
-                            }
+                    bounds = self._coverage_bounds(self.root / job["id"] / "coverage.png")
+                    if bounds:
+                        result["coverage_bounds"] = bounds
                 except OSError:
                     pass  # Missing imagery must not hide the draft's recovery controls.
             settings = (await self.store.get_settings()).extensions.get("com.toposync.cameras", {})
@@ -793,13 +828,14 @@ class PanoramaService:
             for key in ("panorama", "coverage"):
                 if paths[key].stat().st_size > width * height * 4 + 65536:
                     raise ValueError("Image exceeds mapping storage limit")
+                if planar and key == "coverage":
+                    self._coverage_bounds(paths[key], static_size=(width, height))
+                    continue
                 with Image.open(paths[key]) as image:
                     if image.size != (width, height) or image.format != "PNG":
                         raise ValueError(
                             "Image and coverage must use the same canonical dimensions"
                         )
-                    if planar and key == "coverage" and not np.all(np.asarray(image.convert("L")) == 255):
-                        raise ValueError("Static coverage must cover the captured frame")
             geometry = {
                 "projection": "image_plane" if planar else "equirectangular",
                 "reference_frame": "source_image" if planar else "canonical_panorama",

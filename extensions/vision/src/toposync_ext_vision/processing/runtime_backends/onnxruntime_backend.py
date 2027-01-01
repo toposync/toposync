@@ -126,7 +126,9 @@ def resolve_onnxruntime_execution_providers(preferred: list[str] | None = None) 
     return selected or available
 
 
-def _resize_image_hwc(image: np.ndarray, *, width: int, height: int, interpolation: str) -> np.ndarray:
+def _resize_image_hwc(
+    image: np.ndarray, *, width: int, height: int, interpolation: str, planar: bool = False
+) -> np.ndarray:
     src_h, src_w = image.shape[:2]
     if src_h == height and src_w == width:
         return image
@@ -138,6 +140,9 @@ def _resize_image_hwc(image: np.ndarray, *, width: int, height: int, interpolati
         for channel in range(image.shape[2]):
             plane = Image.fromarray(image[:, :, channel].astype(np.float32, copy=False))
             planes.append(np.asarray(plane.resize((width, height), Image.Resampling.BILINEAR)))
+        if planar:
+            # Keep the HWC view while storing channels contiguously for NCHW.
+            return np.stack(planes).transpose(1, 2, 0)
         return np.stack(planes, axis=-1)
     y_index = np.clip(
         np.round(np.linspace(0, max(0, src_h - 1), num=height)).astype(np.int64),
@@ -165,7 +170,9 @@ def _frame_to_hwc_array(frame: Any) -> np.ndarray:
     return array
 
 
-def _normalized_input_tensor(image: np.ndarray, manifest: ModelManifest) -> np.ndarray:
+def prepare_onnx_input(frame: Any, manifest: ModelManifest) -> tuple[np.ndarray, dict[str, Any]]:
+    source = _normalize_color_order(_frame_to_hwc_array(frame), manifest)
+    image, preprocess_meta = _resize_image_for_manifest(source, manifest)
     channels = image.shape[2]
     layout = str(manifest.input.layout or "nchw").strip().lower()
     if layout == "nchw":
@@ -176,8 +183,10 @@ def _normalized_input_tensor(image: np.ndarray, manifest: ModelManifest) -> np.n
     else:
         raise ValueError(f"Unsupported ONNX input layout: {manifest.input.layout}")
 
-    # Own the final buffer so normalization can never modify camera pixels or a crop.
-    tensor = np.array(image, dtype=np.float32, order="C", copy=True)
+    # Exact-size frames can still alias camera pixels or a crop.
+    tensor = np.ascontiguousarray(image, dtype=np.float32)
+    if np.may_share_memory(tensor, source):
+        tensor = tensor.copy()
     rescale_factor = float(getattr(manifest.input, "rescale_factor", 1.0) or 1.0)
     if rescale_factor != 1.0:
         tensor *= rescale_factor
@@ -188,7 +197,7 @@ def _normalized_input_tensor(image: np.ndarray, manifest: ModelManifest) -> np.n
     std = np.where(np.abs(std) < 1e-6, 1.0, std)
     tensor -= mean
     tensor /= std
-    return tensor[None, ...]
+    return tensor[None, ...], preprocess_meta
 
 
 def _normalize_color_order(image: np.ndarray, manifest: ModelManifest) -> np.ndarray:
@@ -236,7 +245,8 @@ def _resize_image_for_manifest(
         }
 
     resized = _resize_image_hwc(
-        image, width=target_width, height=target_height, interpolation=manifest.input.resize_interpolation
+        image, width=target_width, height=target_height,
+        interpolation=manifest.input.resize_interpolation, planar=manifest.input.layout == "nchw",
     )
     return resized, {
         "source_width": int(source_width),
@@ -251,13 +261,6 @@ def _resize_image_for_manifest(
         "scale_y": float(target_height / max(1, source_height)),
         "resize_mode": "stretch",
     }
-
-
-def prepare_onnx_input(frame: Any, manifest: ModelManifest) -> tuple[np.ndarray, dict[str, Any]]:
-    image = _frame_to_hwc_array(frame)
-    image = _normalize_color_order(image, manifest)
-    image, preprocess_meta = _resize_image_for_manifest(image, manifest)
-    return _normalized_input_tensor(image, manifest), preprocess_meta
 
 
 def build_benchmark_input(manifest: ModelManifest) -> np.ndarray:

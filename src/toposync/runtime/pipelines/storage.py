@@ -567,15 +567,26 @@ class PipelineStorageManager:
                 continue
             if layer_limit.max_files is not None and layer_limit.max_files > 0:
                 max_files = int(layer_limit.max_files)
-                rows = self._conn.execute(
+                active_count = self._conn.execute(
                     """
-                    SELECT id, seq, rel_path, size_bytes
+                    SELECT COUNT(*)
                     FROM storage_object
                     WHERE pipeline_name = ? AND layer_key = ? AND status = 'active'
-                    ORDER BY created_at ASC, seq ASC
                     """,
                     (pipeline_name, key),
-                ).fetchall()
+                ).fetchone()[0]
+                rows = []
+                if active_count > max_files:
+                    rows = self._conn.execute(
+                        """
+                        SELECT id, seq, rel_path, size_bytes
+                        FROM storage_object
+                        WHERE pipeline_name = ? AND layer_key = ? AND status = 'active'
+                        ORDER BY created_at ASC, seq ASC
+                        """,
+                        (pipeline_name, key),
+                    ).fetchall()
+                # Another connection may have removed files since the index-only count.
                 if len(rows) > max_files:
                     target_count = max(1, int(float(max_files) * _target_ratio(limits.cleanup_target_ratio)))
                     overflow = max(0, len(rows) - target_count)

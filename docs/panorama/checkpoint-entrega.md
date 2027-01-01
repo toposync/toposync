@@ -1,5 +1,16 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Consulta de referências estáticas — 01/01/2027
+
+A consulta reaproveita a validação de uma máscara integral em tons de cinza
+quando os bytes do PNG conferem. A geometria, a revisão e a identidade
+da origem continuam sendo verificadas a cada consulta. Uma alteração na
+cópia do mapeamento exige recalcular os limites exibidos. Uma máscara de
+origem incompleta bloqueia o uso da referência.
+
+Os testes locais usam uma captura simulada. A mudança não certifica
+cobertura nem altera os critérios de aquisição ou de controle físico.
+
 ## Consulta e controle da panorâmica ao vivo — 31/12/2026
 
 A vista abre com navegação local. O operador pode ampliar e deslocar

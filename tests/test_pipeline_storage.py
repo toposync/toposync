@@ -170,6 +170,53 @@ def test_storage_manager_applies_layer_file_count_retention(tmp_path: Path) -> N
         manager.close()
 
 
+def test_storage_count_limit_avoids_loading_paths_until_overflow(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    try:
+        first = _store(manager)
+        limits = _limits(layer_limits={first.layer_key: PipelineStorageLayerLimit(max_files=2)})
+        loaded_paths: list[str] = []
+
+        def record_paths(cursor: sqlite3.Cursor, values: tuple) -> sqlite3.Row:
+            row = sqlite3.Row(cursor, values)
+            if "rel_path" in row.keys():
+                loaded_paths.append(row["rel_path"])
+            return row
+
+        manager._conn.row_factory = record_paths
+        manager.cleanup_pipeline("pipe", limits=limits)
+        second = _store(manager, limits=limits)
+        assert loaded_paths == []
+
+        # Simulate a clock rollback so the protected write sorts first.
+        manager._conn.execute("UPDATE storage_object SET created_at = created_at + 3600")
+        latest = _store(manager, limits=limits)
+        assert latest.deleted_rel_paths == (first.rel_path, second.rel_path)
+        assert (manager.files_dir / latest.rel_path).is_file()
+    finally:
+        manager.close()
+
+
+@pytest.mark.parametrize("scope", ["layer", "pipeline"])
+def test_storage_byte_limits_still_apply_below_file_limit(tmp_path: Path, scope: str) -> None:
+    manager = _manager(tmp_path)
+    try:
+        first = _store(manager)
+        limits = _limits(
+            pipeline_bytes=150 if scope == "pipeline" else 10_000,
+            layer_limits={
+                first.layer_key: PipelineStorageLayerLimit(
+                    max_files=10, max_bytes=150 if scope == "layer" else 10_000
+                )
+            },
+        )
+        latest = _store(manager, limits=limits)
+        assert latest.deleted_rel_paths == (first.rel_path,)
+        assert (manager.files_dir / latest.rel_path).is_file()
+    finally:
+        manager.close()
+
+
 def test_storage_manager_purge_pipeline_deletes_all_active_files(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     try:

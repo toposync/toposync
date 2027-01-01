@@ -335,10 +335,12 @@ def test_prepare_onnx_input_preserves_pixels_when_conversion_follows_resize(
 
 
 @pytest.mark.parametrize("layout", ["nchw", "nhwc"])
-def test_prepare_onnx_input_owns_contiguous_normalized_pixels(tmp_path: Path, layout: str) -> None:
+@pytest.mark.parametrize("color_order", ["bgr", "rgb"])
+def test_prepare_onnx_input_owns_contiguous_normalized_pixels(tmp_path: Path, layout: str, color_order: str) -> None:
     path = _write_manifest(tmp_path / "model.json", tmp_path / "model.onnx")
     manifest = ModelManifest.model_validate_json(path.read_bytes())
     manifest.input.layout = layout
+    manifest.input.color_order = color_order
     manifest.input.normalization.mean = [1.0, 2.0, 3.0]
     manifest.input.normalization.std = [0.0, 2.0, 4.0]
     frame = np.arange(4 * 4 * 3, dtype=np.float32).reshape(4, 4, 3)
@@ -346,12 +348,38 @@ def test_prepare_onnx_input_owns_contiguous_normalized_pixels(tmp_path: Path, la
 
     tensor, _ = ort_backend_mod.prepare_onnx_input(frame, manifest)
 
-    expected = (frame[:, :, ::-1] - [1.0, 2.0, 3.0]) / [1.0, 2.0, 4.0]
+    pixels = frame[:, :, ::-1] if color_order == "rgb" else frame
+    expected = (pixels - [1.0, 2.0, 3.0]) / [1.0, 2.0, 4.0]
     if layout == "nchw":
         expected = expected.transpose(2, 0, 1)
     np.testing.assert_array_equal(tensor, expected[None, ...])
     assert tensor.flags.c_contiguous
     assert not np.shares_memory(frame, tensor)
+
+
+@pytest.mark.parametrize("layout", ["nchw", "nhwc"])
+def test_antialiased_resize_normalizes_in_the_resized_buffer(tmp_path: Path, layout: str, monkeypatch) -> None:
+    path = _write_manifest(tmp_path / "model.json", tmp_path / "model.onnx")
+    manifest = ModelManifest.model_validate_json(path.read_bytes())
+    manifest.input.resize_interpolation = "bilinear_antialias"
+    manifest.input.layout = layout
+    manifest.input.normalization.mean = [3.0, 2.0, 1.0]
+    frame = np.broadcast_to(np.array([1, 2, 3], dtype=np.uint8), (8, 9, 3))
+    original_resize = ort_backend_mod._resize_image_for_manifest
+    buffers = []
+
+    def resize(image, manifest):
+        resized, geometry = original_resize(image, manifest)
+        buffers.append(resized)
+        return resized, geometry
+
+    monkeypatch.setattr(ort_backend_mod, "_resize_image_for_manifest", resize)
+    tensor, _ = ort_backend_mod.prepare_onnx_input(frame, manifest)
+
+    assert tensor.shape == ((1, 3, 4, 4) if layout == "nchw" else (1, 4, 4, 3))
+    np.testing.assert_array_equal(tensor, 0.0)
+    assert tensor.flags.c_contiguous
+    assert np.shares_memory(tensor, buffers[0])
 
 
 @pytest.mark.parametrize("resize_mode", ["stretch", "letterbox"])

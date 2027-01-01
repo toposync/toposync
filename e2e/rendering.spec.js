@@ -258,3 +258,56 @@ test("a device clock running behind does not silently drop new captures", async 
   expect(Number(params.get("created_after"))).toBe(now / 1000 - 3600);
   expect(Number(params.get("created_before"))).toBe(now / 1000);
 });
+
+test("multiple flows follow captures through the timeline, metrics and spatial layer until cleared", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const options = [
+    { name: "front", display_name: "Front entrance" },
+    { name: "rear", display_name: "Rear entrance" },
+    { name: "other", display_name: "Garage" },
+  ];
+  await page.route("**/api/pipelines", route => route.fulfill({ json: { pipelines: options } }));
+  const requests = [];
+  await page.route("**/api/pipelines/telemetry/all/captures?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    requests.push([params.get("mode"), params.getAll("pipeline_name")]);
+    return route.fulfill({ json: {
+      markers: [], groups: [], bins: Array(Number(params.get("bins"))).fill(0),
+      group_count: 0, earliest_ts: null, total: 0, next_cursor: null, partial: false,
+    } });
+  });
+  await page.goto("/");
+  await selectRenderMode(page, "Captures");
+  const pair = ["front", "rear"];
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByRole("button", { name: "Flows", exact: true }).click();
+  const search = page.getByRole("searchbox");
+  await search.fill("Front");
+  await page.getByRole("checkbox", { name: /Front entrance/ }).check();
+  await search.fill("rear");
+  await page.getByRole("checkbox", { name: /Rear entrance/ }).check();
+  expect(requests.some(([, names]) => names.length)).toBe(false);
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await expect.poll(() => requests.at(-1)).toEqual(["items", pair]);
+  await expect(page.locator(".captureTotals")).toContainText("2 flows");
+  await selectRenderMode(page, "Timeline");
+  await expect.poll(() => requests.at(-1)).toEqual(["groups", pair]);
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await expect.poll(() => requests.at(-1)).toEqual(["cameras", pair]);
+  await page.getByRole("button", { name: "Flows (2)" }).click();
+  await page.getByRole("checkbox", { name: /Garage/ }).check();
+  await page.keyboard.press("Escape");
+  await selectRenderMode(page, "Metrics");
+  await expect(page.locator(".metricsFilter")).toContainText("2 flows");
+  await expect.poll(() => requests.at(-1)).toEqual(["bins", pair]);
+  await selectRenderMode(page, "2D (Plan)");
+  await expect.poll(() => requests.at(-1)).toEqual(["spatial", pair]);
+  await page.locator(".spatialActivityButton").click();
+  await page.locator(".spatialOptions .metricsFilter").click();
+  await page.getByRole("checkbox", { name: /All flows/ }).check();
+  await page.locator(".metricsFilterPanel button").click();
+  await expect.poll(() => requests.at(-1)).toEqual(["spatial", []]);
+  await page.keyboard.press("Escape");
+  await selectRenderMode(page, "Captures");
+  await expect.poll(() => requests.at(-1)).toEqual(["items", []]);
+});

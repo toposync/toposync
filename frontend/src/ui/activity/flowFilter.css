@@ -1,0 +1,23 @@
+.metricsFilter span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.metricsFilter .fa-chevron-down { font-size: 10px; }
+.metricsFilterPanel { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.metricsFilterPanel input[type="search"] {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--borderStrong);
+  border-radius: 10px;
+  font-size: 16px;
+}
+.metricsFilterPanel label { display: flex; gap: 10px; align-items: center; min-height: 44px; cursor: pointer; }
+.metricsFilterPanel label span { overflow-wrap: anywhere; min-width: 0; }
+.metricsFilterPanel label small { display: block; color: var(--muted); }
+.metricsFilterPanel input[type="checkbox"] { width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--accent); }
+.metricsFilterList { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; min-height: 88px; }
+.metricsFilterList label { padding: 6px 0; border-top: 1px solid var(--border); }
+.metricsFilterPanel > button { min-height: 44px; flex-shrink: 0; }
+.flowSelection { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.flowSelection > span { color: var(--muted); font-size: var(--font-size-13); }
+.spatialOptions .metricsFilter { max-width: 100%; min-height: 44px; margin-block: 4px; }

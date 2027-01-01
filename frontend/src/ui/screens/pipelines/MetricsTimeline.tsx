@@ -11,7 +11,6 @@ import "./telemetryTimeline.css";
 type Pin = { time: number; exact: boolean; divisions: number };
 type GalleryReading = CaptureReadingState & { panelTop?: number };
 export type MetricsReadingState = {
-  pipelineNames?: string[];
   timeline?: { scope: string; zoom?: TimeWindow; pin?: Pin; hidden: Set<string>; gallery: GalleryReading };
 };
 

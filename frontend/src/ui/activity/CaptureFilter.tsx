@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { i18n } from "../../util/i18n";
 import type { NotificationTimeRange } from "../../util/notificationPeriod";
 import type { CaptureQuery } from "../../util/captures";
+import { FlowChoices, useFlowOptions, type FlowSelection } from "./FlowFilter";
 import { Modal } from "../Modal";
 import { useCaptureHistory } from "./useCaptureHistory";
 
@@ -46,19 +47,39 @@ function CameraOptions({ query, timeRange, selected, onSelect, onApply }: {
   </>;
 }
 
-export function CaptureFilter({ value, query, timeRange, onChange, onClose }: {
+export function CaptureFilter({ value, query, timeRange, flows, onChange, onClose }: {
   value: SourceFilter; query: CaptureQuery; timeRange?: NotificationTimeRange;
-  onChange: (filter: SourceFilter) => void; onClose: () => void;
+  flows?: FlowSelection; onChange: (filter: SourceFilter) => void; onClose: () => void;
 }) {
   const { t } = i18n.useI18n();
   const [draft, setDraft] = useState(value);
+  const [names, setNames] = useState(flows?.names ?? []);
+  const [showFlows, setShowFlows] = useState(false);
+  const catalog = useFlowOptions(showFlows);
+  const apply = () => {
+    if (flows && names !== flows.names) flows.onChange(names);
+    onChange(draft);
+  };
   return <Modal open title={t("core.ui.captures.filters")} onClose={onClose}
-    panelStyle={{ width: "min(420px, 96vw)" }} bodyClassName="captureDialog captureFilters">
-    <label><input type="checkbox" checked={draft.includeInferred} onChange={event => {
-      setDraft({ ...draft, includeInferred: event.target.checked });
-    }} />{t("core.ui.captures.include")}</label>
-    <CameraOptions key={String(draft.includeInferred)} query={{ ...query, includeInferred: draft.includeInferred }}
-      timeRange={timeRange} selected={draft.cameraId} onSelect={cameraId => setDraft({ ...draft, cameraId })}
-      onApply={() => onChange(draft)} />
+    panelStyle={{ width: "min(440px, 96vw)" }} bodyClassName={showFlows ? "metricsFilterPanel" : "captureDialog captureFilters"}>
+    {flows && <div role="group" className="captureFilterSections" aria-label={t("core.ui.captures.filters")}>
+      <button type="button" className="pillButton" aria-pressed={!showFlows} onClick={() => setShowFlows(false)}>
+        {t("core.ui.captures.cameraTab")}{draft.cameraId && " (1)"}
+      </button>
+      <button type="button" className="pillButton" aria-pressed={showFlows} onClick={() => setShowFlows(true)}>
+        {t("core.ui.captures.flowTab")}{names.length > 0 && ` (${names.length})`}
+      </button>
+    </div>}
+    {showFlows ? <>
+      <FlowChoices catalog={catalog} names={names} onChange={setNames} />
+      <button type="button" className="pillButton pillButtonPrimary" onClick={apply}>{t("core.ui.captures.apply")}</button>
+    </> : <>
+      <label><input type="checkbox" checked={draft.includeInferred} onChange={event => {
+        setDraft({ ...draft, includeInferred: event.target.checked });
+      }} />{t("core.ui.captures.include")}</label>
+      <CameraOptions key={String(draft.includeInferred)} query={{ ...query, pipelineNames: flows ? names : query.pipelineNames, includeInferred: draft.includeInferred }}
+        timeRange={timeRange} selected={draft.cameraId} onSelect={cameraId => setDraft({ ...draft, cameraId })}
+        onApply={apply} />
+    </>}
   </Modal>;
 }

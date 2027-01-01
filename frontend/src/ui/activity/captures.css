@@ -216,6 +216,9 @@
 .captureStatus { flex-direction: column; justify-content: center; flex: 1; margin-block: var(--space-4); color: var(--color-text-muted); text-align: center; }
 .captureStatus strong { color: var(--color-text-primary); }
 .captureBrowser .captureLoad { display: flex; margin: var(--space-4) auto; }
+.captureFilterSections { display: flex; gap: var(--space-2); flex: none; }
+.captureFilterSections button { flex: 1; min-height: 44px; }
+.captureFilterSections [aria-pressed="true"] { background: var(--color-accent-background-strong); color: var(--color-text-primary); border-color: var(--color-accent-border); }
 .captureFilters label { min-height: var(--control-height-l); cursor: pointer; overflow-wrap: anywhere; }
 .captureFilters input { width: var(--font-size-18); height: var(--font-size-18); flex: none; accent-color: var(--color-action-background); }
 .captureChoices { min-width: 0; margin: 0; border: 1px solid var(--color-border-subtle); border-radius: var(--radius-control); }

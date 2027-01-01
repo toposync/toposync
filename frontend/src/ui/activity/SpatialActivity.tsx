@@ -6,6 +6,7 @@ import { i18n } from "../../util/i18n";
 import type { NotificationTimeRange } from "../../util/notificationPeriod";
 import { Icon } from "../Icon";
 import { Modal } from "../Modal";
+import { FlowFilter, type FlowSelection } from "./FlowFilter";
 import { CaptureBrowser } from "./CaptureBrowser";
 import { resolveSpatialCaptures, type SpatialSource } from "./SpatialLayout";
 import { useCaptureHistory, type CaptureSnapshot } from "./useCaptureHistory";
@@ -20,6 +21,7 @@ type Layer = {
   visible: boolean;
   status?: string;
   selectedCount?: number;
+  filteredBy?: string;
 };
 export const SpatialContext = createContext<Layer | null>(null);
 
@@ -30,13 +32,14 @@ export function SpatialActivityButton() {
   // The layer menu remains a reachable path to photos when no label fits beside a route.
   const count = layer.selectedCount;
   const description = count ? t(count === 1 ? "spatial.one" : "spatial.count", { count: count.toLocaleString(locale) }) : undefined;
-  const label = [t("spatial.captures"), description, layer.status].filter(Boolean).join(" · ");
+  const label = [t("spatial.captures"), layer.filteredBy, description, layer.status].filter(Boolean).join(" · ");
   return <button type="button" className="iconButton spatialActivityButton" aria-label={label}
     aria-haspopup="dialog" data-visible={layer.visible} title={label} onClick={event => {
         event.currentTarget.focus({ preventScroll: true });
         layer.settings();
       }}>
     <Icon name="layer-group" />
+    {layer.filteredBy && !layer.status && <span aria-hidden="true"><Icon name="filter" /></span>}
     {layer.status ? <span aria-hidden="true">!</span> :
       count ? <span aria-hidden="true">{count > 99 ? "99+" : count}</span> : null}
   </button>;
@@ -44,13 +47,14 @@ export function SpatialActivityButton() {
 
 type Captures = { scope: string } & Pick<ReturnType<typeof useCaptureHistory>, "snapshot" | "more" | "busy" | "failure" | "retry" | "pending" | "newer">;
 // Reset just the request/cursor when filters change. Remounting the scene would discard the user's framing.
-function SpatialQuery({ scope, notificationId, notificationFilter, timeRange, live, inferred, restore, onChange }: {
+function SpatialQuery({ scope, pipelineNames, notificationId, notificationFilter, timeRange, live, inferred, restore, onChange }: {
   notificationFilter?: CaptureQuery["notificationFilter"];
+  pipelineNames?: string[];
   scope: string; notificationId?: string; restore?: CaptureSnapshot;
   timeRange?: NotificationTimeRange; live: boolean; inferred: boolean;
   onChange: (value: Captures | undefined) => void;
 }) {
-  const query = useMemo(() => ({ mode: "spatial" as const, notificationId, notificationFilter, includeInferred: inferred, limit: 200 }), [inferred, notificationId, notificationFilter]);
+  const query = useMemo(() => ({ mode: "spatial" as const, pipelineNames, notificationId, notificationFilter, includeInferred: inferred, limit: 200 }), [inferred, pipelineNames, notificationId, notificationFilter]);
   const { snapshot, busy, failure, more, retry, pending, newer, hold } = useCaptureHistory(query, timeRange, live, restore);
   const pages = (snapshot?.page.groups.length ?? 0) > 200;
   hold.current = pages;
@@ -65,6 +69,7 @@ const count = (groups: CaptureGroup[]) => groups.reduce((sum, item) => sum + ite
 type Selection = { section: Section; groups: CaptureGroup[]; range?: NotificationTimeRange; scope: string };
 type Props = {
   enabled: boolean;
+  flows: FlowSelection;
   activeNotificationId?: string | null;
   activeNotificationHasSequence?: boolean;
   notificationFilter?: CaptureQuery["notificationFilter"];
@@ -78,7 +83,7 @@ type Props = {
   children: React.ReactNode;
 };
 
-export function SpatialActivityProvider({ enabled, activeNotificationId, activeNotificationHasSequence, notificationFilter, timeRange, live, geographic = false, compositionId, elements, elementTypesById, onOpenNotification, children }: Props) {
+export function SpatialActivityProvider({ enabled, flows, activeNotificationId, activeNotificationHasSequence, notificationFilter, timeRange, live, geographic = false, compositionId, elements, elementTypesById, onOpenNotification, children }: Props) {
   const { t, locale } = i18n.useI18n();
   const [visible, setVisible] = useState(true);
   const [inferred, setInferred] = useState(false);
@@ -97,7 +102,8 @@ export function SpatialActivityProvider({ enabled, activeNotificationId, activeN
   const notificationId = activeNotificationId || undefined;
   const range = notificationId ? undefined : timeRange;
   const effectiveFilter = matchNotifications && !notificationId ? notificationFilter : undefined;
-  const scope = JSON.stringify([notificationId, range, inferred, compositionId, geographic, effectiveFilter]);
+  const pipelineNames = notificationId ? undefined : flows.names;
+  const scope = JSON.stringify([notificationId, pipelineNames, range, inferred, compositionId, geographic, effectiveFilter]);
   const stableFilter = useMemo(() => effectiveFilter, [scope]);
   const stableRange = useMemo(() => range, [range?.createdAfter, range?.createdBefore, range?.rollingSeconds, range?.timezone]);
   // Do not render the prior selection while the new request is starting, even at the same coordinates.
@@ -151,6 +157,8 @@ export function SpatialActivityProvider({ enabled, activeNotificationId, activeN
       else show(section, groups);
     },
     selectedCount: visible && notificationId ? page?.total : undefined,
+    filteredBy: visible && pipelineNames?.length
+      ? t(pipelineNames.length === 1 ? "core.ui.captures.singleFlow" : "core.metrics.selected", { count: pipelineNames.length }) : undefined,
     status: !visible ? undefined : history?.failure ? t("spatial.failed") : failed ? t("spatial.placement_failed") :
       history?.pending ? t("spatial.newer") : page?.partial ? t(notificationId ? "core.ui.captures.partialNotice" : "spatial.partial") :
         page?.next_cursor ? t("spatial.incomplete", { loaded, total: page.total }) : undefined,
@@ -158,7 +166,7 @@ export function SpatialActivityProvider({ enabled, activeNotificationId, activeN
   const selection = active && scope === selected?.scope && history?.failure !== "denied" ? selected : undefined;
   const ids = useMemo(() => selection?.groups.slice(batch, batch + 64).map(g => g.id), [selection, batch]);
   return <SpatialContext.Provider value={layer}>
-    {active && <SpatialQuery key={scope} scope={scope} notificationId={notificationId} notificationFilter={stableFilter} timeRange={stableRange}
+    {active && <SpatialQuery key={scope} scope={scope} pipelineNames={pipelineNames} notificationId={notificationId} notificationFilter={stableFilter} timeRange={stableRange}
       restore={savedPeriod.current?.scope === scope ? savedPeriod.current.snapshot : undefined}
       live={live} inferred={inferred} onChange={setHistory} />}
     {children}
@@ -166,6 +174,7 @@ export function SpatialActivityProvider({ enabled, activeNotificationId, activeN
       <label><input type="checkbox" checked={visible} onChange={event => setVisible(event.target.checked)} />{t(notificationId ? "spatial.displayFocused" : "spatial.display")}</label>
       {visible && <>
         {!notificationId && <>
+          <FlowFilter {...flows} />
           <label><input type="checkbox" checked={Boolean(effectiveFilter)} disabled={!notificationFilter}
             aria-describedby={!notificationFilter ? "spatialFilterUnavailable" : undefined}
             onChange={event => setMatchNotifications(event.target.checked)} />{t("spatial.match")}</label>
@@ -224,7 +233,7 @@ export function SpatialActivityProvider({ enabled, activeNotificationId, activeN
         </div>}
         <div className="spatialDetailContent">
           <CaptureBrowser key={batch} mode="captures" live={false} activeNotificationId={notificationId}
-            notificationFilter={stableFilter} timeRange={notificationId ? undefined : selection.range} groupIds={ids}
+            pipelineNames={pipelineNames} notificationFilter={stableFilter} timeRange={notificationId ? undefined : selection.range} groupIds={ids}
             embedded includeInferred={inferred} onOpenNotification={onOpenNotification && (id => {
               setSelected(undefined);
               onOpenNotification(id);

@@ -5,6 +5,7 @@ import type { NotificationTimeRange } from "../../util/notificationPeriod";
 import { FullscreenImageViewer, requestFullscreenImageViewer } from "../FullscreenImageViewer";
 import { Icon } from "../Icon";
 import { Modal } from "../Modal";
+import type { FlowSelection } from "./FlowFilter";
 import { CaptureFilter, type SourceFilter } from "./CaptureFilter";
 import { CaptureEventBadge, CaptureImage } from "./CaptureImage";
 import { CaptureShelf, type CapturePosition } from "./CaptureShelf";
@@ -31,6 +32,7 @@ export type CaptureBrowserProps = {
   activeNotificationHasSequence?: boolean;
   notificationFilter?: CaptureQuery["notificationFilter"];
   cameraIds?: readonly string[];
+  flows?: FlowSelection;
   pipelineNames?: readonly string[];
   groupIds?: readonly string[];
   includeInferred?: boolean;
@@ -178,7 +180,7 @@ export function CaptureBrowser(props: CaptureBrowserProps) {
     pipelineNames: props.embedded ? props.pipelineNames : undefined,
   } : {
     mode,
-    groupIds: props.groupIds, pipelineNames: props.pipelineNames,
+    groupIds: props.groupIds, pipelineNames: props.flows?.names ?? props.pipelineNames,
     cameraIds: source.cameraId ? [source.cameraId] : props.cameraIds,
     includeInferred: props.includeInferred || source.includeInferred,
     linkedOnly: linked && Boolean(props.onOpenNotification),
@@ -243,7 +245,8 @@ function CaptureResults(props: CaptureBrowserProps & {
     };
   }, [readingState, mode, queryKey, snapshot, failure]);
   const byNotification = query.notificationId != null;
-  const hasFilters = !byNotification && Boolean(source.cameraId || source.includeInferred || query.linkedOnly);
+  const selectedFlows = byNotification ? 0 : props.flows?.names.length ?? 0;
+  const hasFilters = !byNotification && Boolean(source.cameraId || source.includeInferred || query.linkedOnly || selectedFlows);
   const dialogOpen = detail !== null || Boolean(sequence) || filtersOpen;
   hold.current = dialogOpen || position.current.top > 24;
   useEffect(() => {
@@ -269,7 +272,7 @@ function CaptureResults(props: CaptureBrowserProps & {
     {t(failure === "denied" ? "core.ui.captures.denied" : "core.ui.captures.error")}
     <button className="pillButton" type="button" onClick={retry}>{t("core.actions.retry")}</button>
   </div>;
-  const clear = () => { setLinked(false); setSource({ includeInferred: false }); };
+  const clear = () => { props.flows?.onChange([]); setLinked(false); setSource({ includeInferred: false }); };
   const openNotice = onOpenNotification && ((id: string, tileId?: string) => {
     const item = detail != null && page?.markers[detail];
     const itemId = tileId ?? (item ? captureId(item) : sequence);
@@ -283,6 +286,7 @@ function CaptureResults(props: CaptureBrowserProps & {
     ? () => openNotice(activeNotificationId) : undefined;
   const count = [byNotification && t("core.ui.captures.selected"), page && !incomplete && labels.count(page.total),
     page && timeline && !incomplete && labels.groups(page.group_count),
+    selectedFlows > 0 && t(selectedFlows === 1 ? "core.ui.captures.singleFlow" : "core.metrics.selected", { count: selectedFlows }),
     page && query.notificationFilter && t("core.ui.captures.noticeFilters")].filter(Boolean).join(" · ");
   return <section className={`captureBrowser${embedded ? " isEmbedded" : ""}`}>
     {!embedded && <div className="captureToolbar">
@@ -294,7 +298,7 @@ function CaptureResults(props: CaptureBrowserProps & {
           <button type="button" aria-pressed={query.linkedOnly} onClick={() => setLinked(true)}>
             <Icon name="bell" />{t("core.ui.captures.linked")}</button>
         </div>}
-        <button type="button" className={`pillButton${source.cameraId || source.includeInferred ? " isActive" : ""}`}
+        <button type="button" className={`pillButton${source.cameraId || source.includeInferred || selectedFlows ? " isActive" : ""}`}
           aria-haspopup="dialog" onClick={() => setFiltersOpen(true)}>
           <Icon name="sliders" />{t("core.ui.captures.filters")}
         </button>
@@ -328,7 +332,7 @@ function CaptureResults(props: CaptureBrowserProps & {
             : !byNotification && !embedded && <span>{t("core.ui.captures.emptyHint")}</span>}
         </>}
       </div>}
-    {filtersOpen && <CaptureFilter query={{ ...query, cameraIds: props.cameraIds }} value={source} timeRange={snapshot?.range ?? timeRange}
+    {filtersOpen && <CaptureFilter flows={props.flows} query={{ ...query, cameraIds: props.cameraIds }} value={source} timeRange={snapshot?.range ?? timeRange}
       onChange={value => { setFiltersOpen(false); setSource(value); }} onClose={() => setFiltersOpen(false)} />}
     {!embedded && page && detail !== null && page.markers[detail] && <CaptureDetail item={page.markers[detail]}
       labels={labels} close={() => setDetail(null)} onOpenNotification={openNotice} expand={() => expand(detail)} sequence={setSequence} />}

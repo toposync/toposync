@@ -620,6 +620,8 @@ export function MainScreen({
   });
   const activity = isActivityMode(renderMode);
   const live = isLivePeriod(filter.period);
+  const [pipelineNames, setPipelineNames] = useState<string[]>(() => requestedMetrics?.pipelineName ? [requestedMetrics.pipelineName] : []);
+  const flows = { names: pipelineNames, onChange: setPipelineNames };
   const captureReading = useMemo<CaptureReadingState>(() => ({}), [canReadPipelines, filter.timeRange]);
   const metricsReading = useMemo<MetricsReadingState>(() => ({}), [canReadPipelines, filter.timeRange, requestedMetrics?.revision]);
   const notificationFilter = useMemo(() => {
@@ -1450,7 +1452,7 @@ export function MainScreen({
   const combineActions = sceneActions && Boolean(addCamera || canEditComposition);
   const actionsLabel = t("core.ui.settings.aria") + " · " + t("core.ui.notifications.moreActions");
   return (
-    <SpatialActivityProvider enabled={canReadPipelines && !onReturnFromHistory && ["2d","vector2d","geographic","3d"].includes(renderMode)}
+    <SpatialActivityProvider flows={flows} enabled={canReadPipelines && !onReturnFromHistory && ["2d","vector2d","geographic","3d"].includes(renderMode)}
       compositionId={activeCompositionId} elements={elements} elementTypesById={elementTypesById}
       activeNotificationHasSequence={activeNotification?.type === "occurrences.activity"}
       notificationFilter={notificationFilter} geographic={renderMode === "geographic"} activeNotificationId={activeNotificationId} live={live} timeRange={filter.timeRange} onOpenNotification={openCaptureNotice}>
@@ -1477,9 +1479,9 @@ export function MainScreen({
         <div className={`registeredRenderView activityViewport${notificationsOpen ? " withNotifications" : ""}`}>
           {renderMode === "metrics" ? (
             <ActivityMetrics readingState={metricsReading} timeRange={filter.timeRange} live={live} onApplyRange={applyChartPeriod}
-              initialPipeline={requestedMetrics?.pipelineName} onOpenNotification={openCaptureNotice} activeNotificationId={activeNotificationId} />
+              flows={flows} onOpenNotification={openCaptureNotice} activeNotificationId={activeNotificationId} />
           ) : (
-            <CaptureBrowser notificationFilter={notificationFilter} activeNotificationHasSequence={activeNotification?.type === "occurrences.activity"}
+            <CaptureBrowser flows={flows} notificationFilter={notificationFilter} activeNotificationHasSequence={activeNotification?.type === "occurrences.activity"}
               readingState={captureReading} mode={renderMode} timeRange={filter.timeRange} live={live}
               activeNotificationId={activeNotificationId} onOpenNotification={openCaptureNotice} />
           )}

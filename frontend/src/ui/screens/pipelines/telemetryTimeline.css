@@ -123,7 +123,10 @@
   color: var(--muted);
   pointer-events: none;
 }
-.metricsValueLabel { right: calc(100% + 5px); transform: translateY(-50%); }
+.metricsAxis:has(.metricsValueLabel.isDuration) { margin-left: 64px; }
+.metricsAxis:has(.metricsValueLabel.isSecondary) { margin-right: 40px; }
+.metricsValueLabel { right: calc(100% + 5px); transform: translateY(-50%); white-space: nowrap; }
+.metricsValueLabel.isSecondary { right: auto; left: calc(100% + 5px); }
 .metricsTimeLabel { top: calc(100% + 4px); transform: translateX(-50%); }
 .metricsTimeLabel span { display: block; margin-top: 2px; }
 .metricsCrosshair, .metricsHighlight {
@@ -237,7 +240,7 @@
 }
 @container timeline (max-width: 350px) {
   .metricsTools .pipelinesTelemetryLegendItem.isToggleable {
-    flex: 1;
+    flex: 1 1 128px;
     min-height: 44px;
     display: grid;
     grid-template-columns: auto 1fr;

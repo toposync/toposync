@@ -326,6 +326,7 @@ function ScopedTimeline(props: Props & { scope: string }) {
         </div>
         {!empty && range && (aggregation || partialEdges) && <div className="metricsExplanation" id={descriptionId}>
           {aggregation && <span>{aggregation}</span>}
+          {aggregation && props.pipelineNames.length !== 1 && <span>{t("core.metrics.multiple_flows")}</span>}
           {partialEdges && <span className={bucketSeconds ? "metricsEdgeLabel" : undefined}>{t(minutes ? "core.metrics.partial_minutes" : "core.metrics.partial_intervals")}</span>}
         </div>}
         {loading && !snapshot && <div role="status" className="pipelinesHint">{t("core.ui.pipelines.telemetry.loading")}</div>}

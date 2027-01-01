@@ -67,11 +67,11 @@ test("operator panel opens a metric with the host step identity", async ({ page 
   });
 });
 
-async function openMetrics(page, numeric, includeAlerts = false) {
+async function openMetrics(page, numeric, includeAlerts = false, metrics) {
   const fixture = await installPipelineEditorFixture(page);
   if (numeric) await page.route("**/api/pipelines/operators", route => route.fulfill({ json: { operators: [{
     id: "external.vision", inputs: [], outputs: [], defaults: {}, config_schema: {},
-    telemetry_metrics: [{ id: "external.score", label: "Fixture metric", minimum: 0, maximum: 1 }],
+    telemetry_metrics: metrics ?? [{ id: "external.score", label: "Fixture metric", minimum: 0, maximum: 1 }],
   }] } }));
   if (numeric) await page.route("**/telemetry/all/numeric?*", numeric);
   const now = new Date("2026-10-18T17:00:00Z");
@@ -119,6 +119,51 @@ async function openMetrics(page, numeric, includeAlerts = false) {
   await expect(page.locator(".metricsDot")).toHaveText(["1", "3", "5"]);
   return { fixture, requests, markers };
 }
+
+test("durations share one visible scale independent of histograms and confidence", async ({ page }) => {
+  const metrics = [
+    { id: "external.wait", label: "Wait", unit: "ms", minimum: 0, maximum: 1000 },
+    { id: "external.prepare", label: "Prepare", unit: "ms", minimum: 0, maximum: 128 },
+    { id: "external.run", label: "Run", unit: "ms", minimum: 0, maximum: 512 },
+    { id: "external.score", label: "Confidence", unit: "", minimum: 0, maximum: 1 },
+  ];
+  await openMetrics(page, route => {
+    const end = Number(new URL(route.request().url()).searchParams.get("created_before"));
+    const series = metrics.map(({ id }, index) => ({
+      metric_id: id, bucket_seconds: 60,
+      points: [{ bucket_start_s: end - 60, count: 40, min: 0,
+        avg: index === 3 ? .5 : 100, max: [2000, 120, 1250, .8][index] }],
+    }));
+    return route.fulfill({ json: { series } });
+  }, false, metrics);
+  const plot = page.locator(".metricsPlot");
+  const dots = plot.locator("svg circle");
+  await expect(dots).toHaveCount(4);
+  const [wait, prepare, run, confidence] = await dots.evaluateAll(items => items.map(item => item.cy.baseVal.value));
+  expect(wait).toEqual(prepare);
+  expect(wait).toEqual(run);
+  expect(confidence).toBeLessThan(wait);
+  const peaks = await plot.locator("svg g line").evaluateAll(items => items.map(item => item.y2.baseVal.value));
+  expect(peaks[0]).toBeLessThan(peaks[2]);
+  await expect(plot).toContainText(/2[.,\s]?000 ms/);
+  await expect(plot).toContainText("100%");
+  await expect(page.locator(".metricsExplanation")).toContainText(/different flows|fluxos diferentes/);
+  const toggle = label => page.locator(".pipelinesTelemetryLegendItem").filter({ hasText: label }).click();
+  await toggle("Confidence");
+  await expect(plot).not.toContainText("100%");
+  await toggle("Wait");
+  await toggle("Run");
+  await expect(plot).toContainText("120 ms");
+  await toggle("Confidence");
+  await toggle("Prepare");
+  await expect(plot).not.toContainText(" ms");
+  await expect(plot).toContainText("100%");
+  await page.locator(".metricsFilter").click();
+  await page.locator('.metricsFilterList input[value="layout_fixture"]').check();
+  await page.locator(".metricsFilterPanel button").click();
+  await expect(page.locator(".metricsExplanation")).toContainText(/Highest average|Maior média/);
+  await expect(page.locator(".metricsExplanation")).not.toContainText(/different flows|fluxos diferentes/);
+});
 
 test("refresh reloads the pinned images even when the bounds stay fixed", async ({ page }) => {
   const { markers, requests } = await openMetrics(page);

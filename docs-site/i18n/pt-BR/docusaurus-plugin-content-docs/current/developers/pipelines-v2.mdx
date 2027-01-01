@@ -159,6 +159,8 @@ A linha do tempo da telemetria do fluxo mostra estas durações em milissegundos
 
 Cada chamada concluída do detector gera uma amostra, mesmo quando nenhum objeto passa pelos filtros. Um refinamento gera outra amostra. Quadros pulados não geram amostras. Apenas o detector ONNX integrado informa preparação e inferência. Consulte o percentual de uso do processador separadamente.
 
+As durações compartilham um eixo em milissegundos que se ajusta ao maior pico visível. Em Atividade, cada métrica mostra a maior média do intervalo entre os fluxos selecionados. Essas médias podem vir de câmeras diferentes. Para comparar as etapas, selecione um fluxo e consulte o nó de detecção. A soma dos picos não representa a latência de uma chamada.
+
 ## Seleção do melhor quadro {/* #best-frame */}
 
 Use `vision.best_frame` da extensão Visão em um fluxo de quadros ou em um ramo de rastreamento individual. Cada instância mantém seu próprio estado. Os exemplos abaixo mostram o objeto `config` do nó.

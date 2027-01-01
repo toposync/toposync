@@ -2,7 +2,7 @@ import type { PipelineOperatorDefinition, PipelineOperatorTelemetryMetric } from
 
 export type MetricTarget = {
   seriesKey: string; nodeId: string; metricId: string; label: string;
-  minimum: number; maximum: number;
+  unit: string; minimum: number; maximum: number;
 };
 
 export function buildTelemetryMetricTargets(
@@ -19,7 +19,7 @@ export function buildTelemetryMetricTargets(
     if (!targets.has(seriesKey)) targets.set(seriesKey, {
       seriesKey, nodeId, metricId: metric.id,
       label: metric.unit ? `${label} (${metric.unit})` : label,
-      minimum: metric.minimum, maximum: metric.maximum,
+      unit: metric.unit, minimum: metric.minimum, maximum: metric.maximum,
     });
   };
   if (aggregate) {

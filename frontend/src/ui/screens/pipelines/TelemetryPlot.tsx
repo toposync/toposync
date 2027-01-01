@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { i18n } from "../../../util/i18n";
 import {
-  buildBandPath, buildLinePath, captureTone, clamp01, sampleAt, splitIntoSegments, timeTicks,
+  buildBandPath, buildLinePath, captureTone, clamp01, durationAxisMaximum, sampleAt, splitIntoSegments, timeTicks,
   type MetricSeries, type TimeWindow,
 } from "./telemetryScale";
 
@@ -23,8 +23,12 @@ type Gesture =
   | { kind: "drag"; start: number; current: number }
   | { kind: "pinch"; center: number; distance: number; scale: number };
 
-function Curve({ series, range, width, height }: Pick<Props, "range" | "width"> & { series: MetricSeries; height: number }) {
-  const { points, color, bucketSeconds, minimum, maximum } = series;
+function Curve({ series, range, width, height, durationMax }: Pick<Props, "range" | "width"> & {
+  series: MetricSeries; height: number; durationMax?: number;
+}) {
+  const { points, color, bucketSeconds } = series;
+  const minimum = durationMax === undefined ? series.minimum : 0;
+  const maximum = durationMax ?? series.maximum;
   const x = (time: number) => width * (time - range.start) / (range.end - range.start);
   const y = (fraction: number) => 8 + (1 - clamp01(fraction)) * (height - 16);
   const ordinate = (value: number) => y((value - minimum) / Math.max(1e-9, maximum - minimum));
@@ -66,6 +70,8 @@ export function TelemetryPlot({ series, width, range, highlight, counts, capture
   const hideTimer = useRef<number>();
   const decimal = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 4 }), [locale]);
   const ticks = useMemo(() => timeTicks(range, width), [range, width]);
+  const durationMax = useMemo(() => durationAxisMaximum(series, range), [series, range]);
+  const showPercent = !captureOnly && (durationMax === undefined || series.some(item => item.unit !== "ms"));
   const volume = captureOnly ? counts ?? [] : [];
   const minimum = Math.min(...volume.filter(value => value > 0));
   const maximum = Math.max(1, ...volume);
@@ -80,8 +86,9 @@ export function TelemetryPlot({ series, width, range, highlight, counts, capture
   }), [locale, tickStep]);
   // A crosshair update must not regenerate up to 5,000 samples per series.
   const curves = useMemo(() => series.map(item => (
-    <Curve key={item.seriesKey} series={item} range={range} width={width} height={height} />
-  )), [series, range, width, height]);
+    <Curve key={item.seriesKey} series={item} range={range} width={width} height={height}
+      durationMax={item.unit === "ms" ? durationMax : undefined} />
+  )), [series, range, width, height, durationMax]);
   const timeAt = (fraction: number) => range.start + fraction * span;
 
   useEffect(() => {
@@ -212,7 +219,10 @@ export function TelemetryPlot({ series, width, range, highlight, counts, capture
             fill={captureTone(value, minimum, maximum).backgroundColor} />)}
         </g>
       </svg>
-      {levels.map(value => <span key={value} className="metricsValueLabel"
+      {durationMax !== undefined && levels.map(value => <span key={value} className="metricsValueLabel isDuration"
+        style={{ top: y(value) }}>{decimal.format(value * durationMax / 100)} ms</span>)}
+      {(captureOnly || showPercent) && levels.map(value => <span key={value}
+        className={"metricsValueLabel" + (durationMax === undefined ? "" : " isSecondary")}
         style={{ top: y(value) }}>{captureOnly ? value : value + "%"}</span>)}
       {ticks.map(time => <span key={time} className="metricsTimeLabel" style={{ left: percent(time) }}>
         {tickStep < 86400 && clock.format(time * 1000)}

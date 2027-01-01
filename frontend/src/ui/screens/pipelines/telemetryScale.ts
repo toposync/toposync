@@ -10,6 +10,22 @@ export type MetricSeries = MetricTarget & {
 export type TimeWindow = { start: number; end: number };
 export type CaptureBin = TimeWindow & { index: number; count: number };
 
+// Histogram bounds differ by metric. Durations share one axis, including the full visible band.
+export function durationAxisMaximum(series: MetricSeries[], range: TimeWindow): number | undefined {
+  let peak: number | undefined;
+  for (const item of series) {
+    if (item.unit !== "ms") continue;
+    for (const point of item.points) {
+      if (point.bucket_start_s >= range.start && point.bucket_start_s < range.end) {
+        peak = Math.max(peak ?? 0, point.max);
+      }
+    }
+  }
+  if (peak === undefined) return undefined;
+  // Four divisions, with fractional ticks only for short durations.
+  return peak < 4 ? Math.max(1, Math.ceil(peak)) : Math.ceil(peak / 4) * 4;
+}
+
 export function captureBins(counts: number[], range: TimeWindow): CaptureBin[] {
   const boundary = (index: number) =>
     index === counts.length ? range.end : range.start + ((range.end - range.start) * index) / counts.length;

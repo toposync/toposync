@@ -1,5 +1,20 @@
 # Pontos de navegação — MVP de preparação validado, 06/11/2026
 
+## Objetos externos em uma referência fixa — 01/01/2027
+
+O operador de mapeamento aceita a caixa individual de `camera.tracked_objects`
+sem abrir o vídeo quando a referência ativa usa o plano da imagem original
+com enquadramento fixo e integral. A câmera, a transmissão, a vista física e
+as dimensões do catálogo devem corresponder à observação e à calibração.
+O provedor deve fornecer a caixa em pixels da imagem original no instante
+`frame_time` e indicar `geometry_safe=false` se não puder garantir essa relação.
+
+A projeção usa o centro inferior da caixa dentro do polígono calibrado.
+O resultado identifica a origem com `pose_evidence=fixed_external_observation`.
+Uma caixa fora do polígono, uma transformação da imagem ou uma câmera móvel
+deixam a ocorrência sem posição. A observação não comprova exposição da área,
+cobertura física ou precisão em campo.
+
 ## Consulta de referências estáticas — 01/01/2027
 
 A consulta reaproveita a validação de uma máscara integral em tons de cinza

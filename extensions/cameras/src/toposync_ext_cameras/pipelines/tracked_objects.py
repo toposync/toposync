@@ -60,6 +60,59 @@ def _image_box(raw: dict) -> tuple[ImageBox | None, str | None]:
         return None, "invalid_box"
 
 
+def _original_geometry(data: dict) -> bool:
+    """Reject explicit provider or pipeline transforms, even at unchanged resolution."""
+    return (
+        data.get("geometry_safe", True) is True
+        and data.get("ptz_geometry_safe", True) is True
+        and not data.get("ptz_view_requires_qualification")
+        and not data.get("rotation_degrees")
+        and not data.get("mirror_x") and not data.get("mirror_y")
+        and not any(data.get(key) is not None for key in (
+            "frame_crop", "frame_warp", "image_geometry", "resized_from", "content_rect",
+            "pan_tilt_zoom_state", "ptz_motion_epoch",
+        ))
+    )
+
+
+def original_observation_box(packet: Packet) -> ImageBox | None:
+    """Only the individual provider observation can stand in for its original image."""
+    if packet.metadata.get("external_original_geometry") is not True or packet.artifacts:
+        return None
+    payload = packet.payload
+    if "capture_evidence" in payload or not _original_geometry(payload):
+        return None
+    source = payload.get("source")
+    if (not isinstance(source, dict) or source.get("kind") != "video" or not source.get("source_id")
+            or not source.get("device_id") or source["device_id"] != payload.get("camera_id")):
+        return None
+    observation = payload.get("external_observation")
+    vision = payload.get("vision")
+    media = payload.get("media")
+    if not isinstance(observation, dict) or not isinstance(vision, dict) or not isinstance(media, dict):
+        return None
+    tracks = vision.get("tracks")
+    if (not isinstance(tracks, list) or len(tracks) != 1 or not isinstance(tracks[0], dict)
+            or vision.get("detections") or vision.get("segmentations")):
+        return None
+    track = tracks[0]
+    stamp = observation.get("frame_time")
+    if (not observation.get("provider_id") or not observation.get("binding_revision")
+            or not observation.get("id") or observation["id"] != track.get("source_tracking_id")
+            or stamp is None or stamp != payload.get("frame_ts") or stamp != media.get("ts")):
+        return None
+    try:
+        box = ImageBox.model_validate(track.get("image_box"))
+    except ValidationError:
+        return None
+    size = (box.width, box.height)
+    if (track.get("bbox01") != box.normalized()
+            or size != (media.get("width"), media.get("height"))
+            or size != (payload.get("frame_width"), payload.get("frame_height"))):
+        return None
+    return box
+
+
 class TrackedObjectsRuntime(SourceOperatorRuntime):
     def __init__(self, config, dependencies):
         self.config = TrackedObjectsConfig.model_validate(config)
@@ -183,10 +236,21 @@ class TrackedObjectsRuntime(SourceOperatorRuntime):
                 or (width and height and width * box.height == height * box.width)
             )
         )
+        # ImageBox is in original source pixels by contract. A proportional
+        # resize may suit other calibrations, but cannot attest a fixed plane.
+        original_geometry = bool(
+            geometry_safe and box and source.get("kind") == "video"
+            and self._source.get("has_ptz") is False
+            and (width, height) == (box.width, box.height)
+            and raw.get("view_id", source["view_id"]) == source["view_id"]
+            and raw.get("camera_id", self.config.camera_id) == self.config.camera_id
+            and raw.get("source_id", self.config.source_id) == self.config.source_id
+            and _original_geometry(raw)
+        )
         return Packet.create(
             stream_id=stream,
             payload=payload,
-            metadata={"ptz_geometry_safe": geometry_safe},
+            metadata={"ptz_geometry_safe": geometry_safe, "external_original_geometry": original_geometry},
             preserve_update=True,
         )
 

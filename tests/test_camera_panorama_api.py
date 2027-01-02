@@ -1766,3 +1766,39 @@ def test_optional_replay_cannot_consume_required_navigation_image_capacity(tmp_p
     assert 0 < len(record['frames']) < 16
     with np.load(records[0].with_suffix('.npz'), allow_pickle=False) as frames:
         assert len(frames.files) == len(record['frames'])
+
+
+def test_active_plane_checks_external_view_and_current_revision(environment, active_static_reference):
+    from toposync.runtime.pipelines.execution import PipelineRuntimeDependencies
+    from toposync_ext_cameras.pipelines.postprocess import CameraMappingRuntime
+    from toposync_ext_cameras.pipelines.tracked_objects import TrackedObjectsRuntime
+
+    client, controller, service = environment
+    _, _, _, job = active_static_reference
+    dependencies = PipelineRuntimeDependencies(services=service.services)
+    source = TrackedObjectsRuntime(
+        {"provider_id": "example", "camera_id": "simulated", "source_id": "main"}, dependencies
+    )
+    mapping = CameraMappingRuntime({"camera_id": "simulated", "composition_id": "yard"}, dependencies)
+
+    def project(view):
+        source._source = {"kind": "video", "view_id": view, "has_ptz": False, "width": 200, "height": 120}
+        packet = source._packet({
+            "id": "object", "label": "person", "score": 0.9, "type": "new",
+            "start_time": 8, "frame_time": 10, "binding_revision": "one",
+            "width": 200, "height": 120, "box": [40, 20, 80, 60],
+        })
+        (result,) = client.portal.call(mapping.process_packet, packet, None)
+        return result.payload
+
+    projected = project("main")
+    assert projected["mapping"]["status"] == "mapped", projected["mapping"]
+    assert projected["mapping"]["panorama_revision"] == job["revision"]
+    assert projected["world_anchor"] == pytest.approx({"x": 3, "z": 5})
+    assert project("another")["mapping"]["reason"] == "panorama_source_mismatch"
+    config = client.portal.call(service.store.get_config)
+    composition = next(item for item in config.compositions if item.id == "yard")
+    composition.elements[0].props["panorama_mapping"]["revision"] += 1
+    client.portal.call(service.store.save_config, config)
+    assert project("main")["mapping"]["reason"] == "panorama_revision_mismatch"
+    assert not controller.commands and controller.snapshot_calls == 0

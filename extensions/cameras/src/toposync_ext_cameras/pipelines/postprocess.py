@@ -4574,7 +4574,8 @@ class CameraMappingRuntime(TransformOperatorRuntime):
         camera_id = _resolve_camera_id(packet, camera_id_override=self._config.camera_id)
         if not camera_id or not isinstance(services, ServiceRegistry):
             return None
-        source_id, _source_role, _source_view = _resolve_camera_source_scope(packet)
+        source_id, _source_role, source_view = _resolve_camera_source_scope(packet)
+        external = "external_observation" in packet.payload
         composition_id = self._config.composition_id or str(
             packet.metadata.get("composition_id") or ""
         ).strip()
@@ -4589,6 +4590,7 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                     camera_id=camera_id,
                     source_id=source_id or "",
                     composition_id=composition_id,
+                    **({"required_view_id": source_view or ""} if external else {}),
                 )
             except KeyError as error:
                 if error.args == ("Unknown service: cameras.panorama.get_active",):
@@ -4653,7 +4655,33 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                            or (artifact and artifact.metadata.get("resized_from")))
         if transformed and (not visual or geometry is None):
             return unmapped("panorama_source_geometry_changed")
-        if visual:
+        external_point = None
+        if external:
+            from .tracked_objects import original_observation_box
+
+            # A sparse observation has no exposure or camera pose. Only a live,
+            # source-validated static plane can project its original foot point.
+            if (self._prepared_mapping is not None or not source_view
+                    or actual_camera_id != camera_id or job.get("camera_id") != camera_id):
+                return unmapped("panorama_source_mismatch")
+            binding = job.get("source_panorama")
+            if not planar or not isinstance(binding, dict) or binding.get("compatible") is not True:
+                return unmapped("panorama_fixed_framing_required")
+            reference = binding.get("geometry")
+            if (not isinstance(reference, dict) or reference.get("framing") != "fixed"
+                    or reference.get("projection") != "image_plane"
+                    or reference.get("reference_frame") != "source_image"):
+                return unmapped("panorama_fixed_framing_required")
+            if (packet.payload.get(self._config.pose_state_field) is not None
+                    or packet.metadata.get("ptz_view_requires_qualification")
+                    or "ptz_motion_epoch" in packet.metadata):
+                return unmapped("panorama_pose_not_safe")
+            box = original_observation_box(packet)
+            if (box is None or reference.get("source_size") != [box.width, box.height]
+                    or binding.get("crop") != {"u_start": 0, "v_start": 0, "u_width": 1, "v_height": 1}):
+                return unmapped("panorama_source_geometry_changed")
+            external_point = _image_point_from_bbox01(box.normalized())
+        elif visual:
             from ..processing.panorama_localization import frame_identity
 
             evidence = packet.payload.get("capture_evidence")
@@ -4776,6 +4804,8 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                     if world is None:
                         return None, {**details, "reason": "no_ground_intersection"}
                     details["extrapolated"] = mapping_extrapolated(solution, *world)
+                    if external and details["extrapolated"]:
+                        return None, {**details, "status": "unavailable", "reason": "outside_calibrated_ground"}
                     return {"x": float(world[0]), "z": float(world[1])}, details
                 ray = image_pixel_to_ray(
                     point[0] * (width - 1), point[1] * (height - 1), lens, *angles,
@@ -4807,6 +4837,9 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                 image_uv_field=self._config.image_uv_field,
             )
             def observation_point(item: Any, fallback: tuple | None) -> tuple | None:
+                if external:
+                    # Never substitute a subject, snapshot or downstream anchor.
+                    return external_point
                 recorded = (item.get("source_anchor") or (item.get("metadata") or {}).get("source_anchor")) if isinstance(item, dict) else None
                 if recorded is not None:
                     if not isinstance(recorded, dict) or recorded.get("capture_evidence") != packet.payload.get("capture_evidence"):
@@ -4858,8 +4891,9 @@ class CameraMappingRuntime(TransformOperatorRuntime):
                         if anchor is not None:
                             item["world_anchor"] = anchor
                             mapped_points += 1
-            if (self._config.qualify_passage_exposure and (not planar or not packet.metadata.get("ptz_view_requires_qualification"))
-                and packet.metadata.get("ptz_geometry_safe") is not False):
+            if (not external and self._config.qualify_passage_exposure
+                    and (not planar or not packet.metadata.get("ptz_view_requires_qualification"))
+                    and packet.metadata.get("ptz_geometry_safe") is not False):
                 from ..passage_exposure import qualified_ground_tiles
 
                 def ground(point):
@@ -4878,12 +4912,16 @@ class CameraMappingRuntime(TransformOperatorRuntime):
         except Exception:
             return unmapped("panorama_invalid_calibration")
 
+        if planar:
+            pose_evidence = "fixed_external_observation" if external else "fixed_source_frame"
+        else:
+            pose_evidence = "visual_frame_rotation" if visual else "numeric_pose"
         payload["mapping"] = {
             "status": "mapped",
             "composition_id": composition_id,
             "calibrated_view_id": job.get("id"),
             "panorama_revision": job.get("revision"),
-            "pose_evidence": "fixed_source_frame" if planar else "visual_frame_rotation" if visual else "numeric_pose",
+            "pose_evidence": pose_evidence,
             "motion_epoch": pose.motion_epoch if pose is not None else None,
             "projection_model": "panorama_image_ground_v1" if planar else "panorama_ray_ground_v1",
             # Geometric acceptance is not a statistically calibrated confidence.
@@ -4910,7 +4948,7 @@ class CameraMappingRuntime(TransformOperatorRuntime):
             metadata.update(
                 calibrated_view_id=job.get("id"),
                 panorama_revision=job.get("revision"),
-                pose_evidence="fixed_source_frame" if planar else "visual_frame_rotation" if visual else "numeric_pose",
+                pose_evidence=pose_evidence,
             )
         return replace(result, payload=payload, metadata=metadata)
 

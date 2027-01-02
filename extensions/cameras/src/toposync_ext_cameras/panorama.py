@@ -2548,7 +2548,8 @@ class PanoramaService:
         )
 
     async def get_active(
-        self, *, camera_id: str, source_id: str = "", composition_id: str = "", element_id: str = ""
+        self, *, camera_id: str, source_id: str = "", composition_id: str = "", element_id: str = "",
+        required_view_id: str | None = None,
     ) -> dict[str, Any]:
         candidates = []
         config = await self.store.get_config()
@@ -2594,6 +2595,12 @@ class PanoramaService:
             source_id = source.get("id", "") if source else ""
         if not source_id or job["source_id"] != source_id:
             return {"applies": True, "reason": "panorama_source_mismatch"}
+        if required_view_id is not None:
+            # An external subscription can outlive a change of the configured physical view.
+            source = get_camera_source(camera, source_id=source_id, enabled_only=True)
+            if (not required_view_id or not source or source.get("view_id") != required_view_id
+                    or not camera.get("enabled", True) or camera_source_has_ptz(source)):
+                return {"applies": True, "reason": "panorama_source_mismatch"}
         if (
             pointer.get("revision") != job["revision"]
             or pointer.get("source_id") != job["source_id"]
